@@ -1,0 +1,10 @@
+# build outputs
+out/
+*.apk
+*.idsig
+*.dex
+*.class
+*.zip
+# local toggles
+.DS_Store
+*.log
