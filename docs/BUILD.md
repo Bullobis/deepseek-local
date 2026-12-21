@@ -87,3 +87,12 @@ python3 web/patch.py proj/assets/www/index.html   # 需要和 proj 同级，或�
 - 改了 `web/index.html` 或 `web/patch.py` 后：先 `python3 web/patch.py <out.pdf>` 确认所有锚点断言都通过（`rep()` 找不到锚点会直接报错）。
 - 把打补丁后的页面里所有 `<script>` 抽出来 `node --check` 一遍。
 - 用 Playwright 或真机过一遍：发送消息、朗读 / 停止、知识库导入、切换模型。
+---
+
+## 改动后的回归检查（3.27 起）
+
+```bash
+python3 tools/static-check.py                 # 关键改动静态自检
+python3 tools/check-js.py <已打补丁的 index.html>   # 每段 <script> 过 node --check
+# 浏览器冒烟见 tests/README.md
+```

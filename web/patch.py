@@ -170,6 +170,15 @@ function lmNativeStart(){
 
 function onNativeEvent(ev){
   if(!ev || !ev.type) return;
+  if(ev.type === 'tts'){            // 3.27：ttsInit 后台加载完成（或失败）后回推
+    try{ window.dispatchEvent(new CustomEvent('dstts', { detail: ev })); }catch(e){}
+    return;
+  }
+  if(ev.type === 'save'){           // 3.27：导出备份写文件结果
+    if(ev.ok) toast('已保存到 ' + (ev.where || ev.name));
+    else toast('保存失败：' + (ev.error || '未知错误'));
+    return;
+  }
   if(ev.type === 'embed'){
     try{ window.dispatchEvent(new CustomEvent('dsembed', { detail: ev })); }catch(e){}
     return;
@@ -204,10 +213,15 @@ function onNativeEvent(ev){
       lmNativeRefresh();
     } else if(ev.error){
       lmProgress(0, false); lmBusyUI(false);
-      lmStatus('下载失败：' + ev.error + '（可换用「从手机导入 GGUF」）');
+      if(ev.kept && ev.bytes > 0){
+        lmStatus('下载中断：' + ev.error + '（已保留 ' + lmFmtSize(ev.bytes) + (ev.total > 0 ? ' / ' + lmFmtSize(ev.total) : '') + '，再点「下载」会接着下）');
+      } else {
+        lmStatus('下载失败：' + ev.error + '（可换用「从手机导入 GGUF」）');
+      }
     } else {
       lmProgress(ev.pct >= 0 ? ev.pct : 3, true);
-      lmStatus('正在下载 ' + ev.file + (ev.pct >= 0 ? ' · ' + ev.pct + '%' : ' · ' + lmFmtSize(ev.bytes)));
+      const head = ev.resume ? '正在续传 ' + ev.file + '（从已下载的 ' + lmFmtSize(ev.bytes) + ' 继续）' : ('正在下载 ' + ev.file);
+      lmStatus(head + (ev.pct >= 0 ? ' · ' + ev.pct + '%' : ' · ' + lmFmtSize(ev.bytes)));
     }
     return;
   }

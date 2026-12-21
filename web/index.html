@@ -1118,7 +1118,22 @@ const STORE = {
     return this.all;
   },
   save(){
-    try{ localStorage.setItem(this.KEY, JSON.stringify(this.all.slice(0, 60))); }catch(e){}
+    const list = this.all.slice(0, 60);
+    // 会话里的 html 很大（长回答/代码块几十 KB），超长的 html 不落盘，只留纯文本
+    const shrink = () => list.map(s => Object.assign({}, s, { msgs: (s.msgs || []).map(m => (m.html && m.html.length > 4000) ? Object.assign({}, m, { html: '' }) : m) }));
+    try{ localStorage.setItem(this.KEY, JSON.stringify(list)); return true; }
+    catch(e){
+      // 配额不够：先去掉大的 html 再存
+      try{ localStorage.setItem(this.KEY, JSON.stringify(shrink())); return true; }catch(e2){}
+      // 还是不够：从最旧的会话开始丢，直到能存下
+      let cut = false;
+      while(this.all.length > 3){
+        this.all.pop(); cut = true;
+        try{ localStorage.setItem(this.KEY, JSON.stringify(shrink())); toast('本机存储已满，已自动移除最旧的 ' + (cut ? '1' : '') + ' 个对话'); return true; }catch(e3){}
+      }
+      try{ if(typeof toast === 'function') toast('本机存储已满，这次对话没能保存'); }catch(e4){}
+      return false;
+    }
   },
   create(firstText){
     const s = { id:'l' + Date.now().toString(36) + Math.floor(Math.random()*900+100),
@@ -1142,15 +1157,21 @@ function groupOf(ts){
 }
 STORE.load();
 
-/* 首条回答后让本地模型给对话起标题 */
+/* 首条回答后让本地模型给对话起标题（设置→个性化 可关闭；8 秒超时；同一时间只跑一个） */
 async function maybeAutoTitle(sess){
   if(!sess || sess.titled || !LM.nativePort) return;
+  try{ if((JSON.parse(localStorage.getItem('dsSettings') || '{}')).autoTitle === false) return; }catch(e){}
+  if(LM._titling) return;
   const q = (sess.msgs.find(m => m.role === 'user') || {}).text || sess.title;
   const a = (sess.msgs.find(m => m.role === 'assistant') || {}).text || '';
   if(!q) return;
+  LM._titling = true;
+  let timer = null;
   try{
+    const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    if(ctrl) timer = setTimeout(() => { try{ ctrl.abort(); }catch(e){} }, 8000);
     const r = await fetch('http://127.0.0.1:' + LM.nativePort + '/v1/chat/completions', {
-      method:'POST', headers:{ 'Content-Type':'application/json' },
+      method:'POST', headers:{ 'Content-Type':'application/json' }, signal: ctrl ? ctrl.signal : undefined,
       body: JSON.stringify({
         messages:[
           { role:'system', content:'你是对话标题生成器。只输出一个不超过 10 个汉字的中文标题，不要标点、不要引号、不要解释、不要换行。' },
@@ -1162,12 +1183,13 @@ async function maybeAutoTitle(sess){
     const j = await r.json();
     const raw = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
     const t = raw.replace(/[\r\n]/g, '').replace(/["'“”‘’《》〈〉<>【】\[\]()（）。，,、：:；;！!？?·—…\s]/g, '').slice(0, 12);
-    if(t){
+    if(t && !sess.titled){
       sess.title = t; sess.titled = true; STORE.save();
       if(state.sess === sess){ $('#topTitle').textContent = t; }
       renderHistory();
     }
   }catch(e){}
+  finally{ if(timer) clearTimeout(timer); LM._titling = false; }
 }
 
 /* 本轮结束：把回答写进当前会话 */
@@ -1178,7 +1200,7 @@ function saveTurn(msg, q){
   const thinkEl = $('.think', msg);
   sess.msgs.push({
     role:'assistant',
-    html: answerEl ? answerEl.innerHTML : '',
+    html: (answerEl && answerEl.innerHTML.length <= 24000) ? answerEl.innerHTML : '',
     text: answerEl ? answerEl.innerText.trim() : '',
     reasoning: (thinkEl && thinkEl.style.display !== 'none') ? (($('.think__bd', thinkEl) || {}).innerText || '') : ''
   });
@@ -1199,7 +1221,7 @@ function openLocalSession(id){
     else{
       const el = addAssistant();
       const answer = $('.answer', el);
-      answer.innerHTML = m.html || '<p>' + (m.text || '') + '</p>';
+      answer.innerHTML = m.html || ('<p>' + String(m.text || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\n/g,'<br>') + '</p>');
       if(m.reasoning){
         const thinkEl = $('.think', el);
         thinkEl.style.display = '';
@@ -1564,9 +1586,11 @@ function bindActions(msg, q){
           try{ lrate = +((JSON.parse(localStorage.getItem('dsSettings') || '{}')).rate) || 1.0; }catch(e){}
           lrate = Math.max(0.5, Math.min(2.0, lrate));
           if(!isNaN(lv) && NATIVE.ttsSpeak && NATIVE.ttsInit){
-            let ok = false;
-            try{ ok = JSON.parse(NATIVE.ttsInit()).state === 'ready'; }catch(e){ ok = false; }
-            if(ok){ try{ NATIVE.ttsSpeak(txt, lv, lrate); btn.classList.add('on'); return; }catch(e){} }
+            let st = 'error';
+            // 3.27 起 ttsInit 不再阻塞：已就绪返回 ready；首次返回 loading 并在后台加载（完成后发 tts 事件）
+            try{ st = JSON.parse(NATIVE.ttsInit()).state; }catch(e){ st = 'error'; }
+            if(st === 'ready'){ try{ NATIVE.ttsSpeak(txt, lv, lrate); btn.classList.add('on'); return; }catch(e){} }
+            else if(st === 'loading'){ toast('本地音色正在后台加载，这次先用系统朗读'); }
           }
           if(NATIVE.speakWith) NATIVE.speakWith(txt); else NATIVE.speak(txt); btn.classList.add('on');
         }
@@ -1602,7 +1626,9 @@ function send(){
     state.sess.ts = Date.now();
     STORE.save();
   }
-  const withImg = !!state.img;
+  const __curM = LM_MODELS.find(x => x.file === (LM.modelName || LM.nativeSel)) || LM_MODELS.find(x => x.id === LM.modelId) || {};
+  let withImg = !!state.img;
+  if(withImg && !__curM.vision){ withImg = false; toast('当前模型看不了图：这张图片没有发送，切到 SmolVLM-500M 再试'); }
   state.sendImg = withImg ? state.img : null;
   const att = state.attached;
   addUser((withImg ? '［图片］' : '') + (att ? '［文件 ' + att.name + '］' : '') + q);
@@ -2343,14 +2369,50 @@ async function streamLocal(q){
   let text = '', think = '', nTok = 0, thinkBody = null, dirty = false, rafPending = false, finished = false;
   const nativeStats = {};
 
-  const paint = () => {
+  // 上下文按「字符预算」裁剪：条数固定 14 条时，带长附件 / 长代码照样能把 ctx 撑爆
+  (function lmTrimToBudget(){
+    try{
+      const outTok = Math.min(LM.max || 2048, Math.max(256, Math.floor(LM.ctx * 0.6)));
+      const sysLen = (messages[0] && typeof messages[0].content === 'string') ? messages[0].content.length : 0;
+      const toks = t => String(t == null ? '' : t).length * 0.8;   // 中文约 1 字 1 token，混合文本取保守值
+      const budget = Math.max(512, (LM.ctx - outTok - sysLen * 0.8) * 0.95);
+      const rest = messages.slice(1);
+      if(!rest.length) return;
+      const last = rest[rest.length - 1];
+      if(last && typeof last.content === 'string' && toks(last.content) > budget){
+        const k = Math.floor(budget / 0.8);
+        last.content = last.content.slice(0, Math.floor(k * 0.65)) + '\n…（当前消息过长，中间已截断以适配上下文）…\n' + last.content.slice(-Math.floor(k * 0.25));
+      }
+      let used = toks(typeof last.content === 'string' ? last.content : '');
+      const keepRev = [last];
+      for(let i = rest.length - 2; i >= 0; i--){
+        const t = toks(typeof rest[i].content === 'string' ? rest[i].content : '');
+        if(used + t > budget) break;
+        used += t; keepRev.push(rest[i]);
+      }
+      if(keepRev.length !== rest.length) messages.splice(1, rest.length, ...keepRev.reverse());
+    }catch(e){}
+  })();
+
+  // 流式渲染节流：每个 token 都整段 mdToHtml + innerHTML 重排会在长回答时掉帧
+  const PAINT_GAP = 100;
+  let lastPaint = 0, paintTimer = null;
+  const paintNow = () => {
+    if(paintTimer){ clearTimeout(paintTimer); paintTimer = null; }
     rafPending = false;
     if(finished || !dirty) return;
     dirty = false;
+    lastPaint = performance.now();
     answer.innerHTML = mdToHtml(text);
     answer.appendChild(caret);
     if(thinkBody) thinkBody.textContent = think;
     scrollBottom();
+  };
+  const paint = () => {
+    if(finished) return;
+    const wait = PAINT_GAP - (performance.now() - lastPaint);
+    if(wait <= 0){ paintNow(); return; }
+    if(!paintTimer) paintTimer = setTimeout(paintNow, wait);
   };
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -2413,6 +2475,7 @@ async function streamLocal(q){
   }
 
   finished = true;
+  if(paintTimer){ clearTimeout(paintTimer); paintTimer = null; }
   caret.remove();
   answer.classList.remove('streaming');
   window.dispatchEvent(new CustomEvent('lm-turn-done', { detail: { msg: msg } }));
@@ -2459,6 +2522,15 @@ async function streamLocal(q){
   LM.tps = nTok > 0 ? nTok / Math.max(0.3, (performance.now() - t0) / 1000) : 0;
   try{ if(window.DS_recordStat) window.DS_recordStat({ t: Date.now(), model: (LM.cur && LM.cur.id) || 'local', tokens: nTok, ms: Math.round(performance.now() - t0), tps: +(LM.tps||0).toFixed(2) }); }catch(e){}
 
+  if(window.__dsPendingSources && window.__dsPendingSources.length){
+    try{
+      const srcs = window.__dsPendingSources; window.__dsPendingSources = null;
+      const box = document.createElement('div'); box.className = 'srclist';
+      box.innerHTML = '<div class="srclist__h">本次联网搜索来源</div>' + srcs.map((x, i) =>
+        '<a class="srclist__i" href="' + escH(x.u || '#') + '"><b>[' + (i + 1) + ']</b> ' + escH(x.t || x.u || '') + '</a>').join('');
+      msg.appendChild(box);
+    }catch(e){}
+  }
   msg.appendChild(actionRow());
   bindActions(msg, q);
   state.streaming = false;
@@ -3031,7 +3103,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
 
         <div class="set__grp">关于</div>
         <div class="set__card">
-          <button class="set__row" data-go="update"><svg class="icon"><use href="#i-info"/></svg><span class="lbl">检查更新</span><span class="val" id="valVer">3.26 (46)</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
+          <button class="set__row" data-go="update"><svg class="icon"><use href="#i-info"/></svg><span class="lbl">检查更新</span><span class="val" id="valVer">3.27 (47)</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
           <button class="set__row" data-go="terms"><svg class="icon"><use href="#i-doc"/></svg><span class="lbl">服务协议</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
         </div>
 
@@ -3097,6 +3169,8 @@ select.set__inp{appearance:none;background:transparent;border:0}
         </div>
         <div class="set__card" style="margin-top:14px">
           <button class="set__row" data-export><span class="lbl">导出所有历史对话</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
+<button class="set__row" data-import><span class="lbl">从备份文件导入</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
+<input type="file" id="importFile" accept=".json,application/json" style="display:none">
         </div>
         <div class="set__card" style="margin-top:14px">
           <button class="set__row danger" data-clear-all><span class="lbl">删除所有历史对话</span></button>
@@ -3140,8 +3214,12 @@ select.set__inp{appearance:none;background:transparent;border:0}
             <span class="lbl">思考内容自动折叠</span>
             <button class="set__toggle on" id="tgCollapse" aria-label="思考内容自动折叠"></button>
           </div>
+          <div class="set__row" style="justify-content:space-between">
+            <span class="lbl">自动生成对话标题<div class="kb__meta">首轮回答后用本地模型起一个 10 字以内的标题</div></span>
+            <button class="set__toggle on" id="tgAutoTitle" aria-label="自动生成对话标题"></button>
+          </div>
         </div>
-        <div class="set__hint">开启后，思考结束后将自动折叠思考内容</div>
+        <div class="set__hint">开启后，思考结束后将自动折叠思考内容；关闭自动标题后，新对话标题保持为第一句提问的前 18 个字</div>
       </div>
     </section>
 
@@ -3174,6 +3252,8 @@ select.set__inp{appearance:none;background:transparent;border:0}
           <button class="set__row" id="kbAdd"><svg class="icon"><use href="#i-file"/></svg><span class="lbl">添加文件</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
           <div class="set__row" style="justify-content:space-between"><span class="lbl">回答时引用知识库</span><button class="set__toggle" id="tgKb"></button></div>
           <div class="set__row"><span class="lbl">嵌入模型</span><select class="set__inp left" id="kbEmbed"></select></div>
+          <div class="set__row" style="justify-content:space-between"><span class="lbl">引用阈值<span class="kb__meta" style="display:block;white-space:normal;margin-top:2px;font-weight:400">相似度低于此值不引用 · 当前 <span id="kbThrVal">0.05</span></span></span></div>
+          <div style="padding:0 4.2vw 3.6vw"><input type="range" id="kbThr" min="1" max="60" step="1" value="5" style="width:100%"></div>
           <button class="set__row" id="kbClear"><span class="lbl">清空知识库</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
         </div>
         <div id="kbList"></div>
@@ -3198,6 +3278,11 @@ select.set__inp{appearance:none;background:transparent;border:0}
           <div class="set__row"><span class="lbl">嵌入 Key</span><input class="set__inp left" id="apiEmbedKey" type="password" placeholder="留空则用上面的 Key"></div>
           <div class="set__row"><span class="lbl">嵌入模型</span><input class="set__inp left" id="apiEmbedModel" placeholder="text-embedding-3-small"></div>
         </div>
+        <div class="set__grp">联网搜索接口（可选）</div>
+        <div class="set__card">
+          <div class="set__row"><span class="lbl">搜索 URL</span><input class="set__inp left" id="apiSearch" placeholder="留空用 Bing RSS / DuckDuckGo"></div>
+        </div>
+        <div class="set__hint">可填自建 SearXNG 等接口，用 {q} 表示关键词，例如 https://你的域名/search?format=json&q={q}；支持 RSS、DuckDuckGo HTML、JSON（results / items / data 数组，每项含 title、url、content 或 link、snippet）。</div>
         <div class="set__card" style="margin-top:14px">
           <button class="set__row" id="apiTest"><span class="lbl">测试嵌入接口</span><span class="val" id="apiTestVal"></span></button>
           <button class="set__row" id="apiSave"><span class="lbl">保存</span><span class="val" id="apiSaved"></span></button>
@@ -3231,12 +3316,12 @@ select.set__inp{appearance:none;background:transparent;border:0}
       <header class="set__hd"><button class="set__back" data-back><svg class="icon"><use href="#i-chev-right"/></svg></button>检查更新</header>
       <div class="set__body">
         <div class="set__card" style="padding:18px 16px">
-          <div style="font-size:16px;font-weight:600" id="updVer">DeepSeek(local) 3.26 (46)</div>
+          <div style="font-size:16px;font-weight:600" id="updVer">DeepSeek(local) 3.27 (47)</div>
           <div class="set__hint" style="padding:8px 0 0">本地构建，不走应用商店，也没有更新服务器。你手上的版本号就是运行中的真实版本，新版本由开发者直接发安装包给你。</div>
         </div>
         <div class="set__card" style="margin-top:14px;padding:16px">
           <div style="font-size:16px;font-weight:600;margin-bottom:8px">本版更新</div>
-          <div class="set__hint" style="line-height:1.8">3.26：全面排查修复——消息朗读按钮可真正停止本地语音；本地朗读遵循语速设置；相册选图与网页文件选择请求码冲突修复；「文件」可把 txt / md / csv / json 作为对话附件发送；置顶对话、重命名、对话信息、分享、退出登录全部可用；版本号改为读取 APK 真实版本。历史 3.21：模型目录固定，重启后不再重复下载；3.22：下载与加载拆分为独立按钮。3.16：aishell3 174 个音色按官方属性命名（性别/年龄组/口音 + 实测音高）。3.6：内置 aishell3 中文神经语音，全离线。</div>
+          <div class="set__hint" style="line-height:1.8">3.27：稳定性与体验优化——模型下载支持断点续传（断网后保留 .part 下次续下）并在下载/导入前检查剩余空间；ttsInit 改为后台加载，不再卡界面；会话存储配额不足时自动瘦身并提示，不再静默丢数据；流式输出节流重排；历史按字符预算裁剪上下文；知识库可看命中片段、调引用阈值、按文档删除；联网搜索支持自定义搜索接口并展示可点击的来源；导出改为完整备份（会话/知识库/设置/统计）并可保存到「下载/DeepSeekLocal」或再导入恢复；外部链接改由系统浏览器打开；关闭 WebView 的本地文件访问。3.26：全面排查修复——消息朗读按钮可真正停止本地语音；本地朗读遵循语速设置；相册选图与网页文件选择请求码冲突修复；「文件」可把 txt / md / csv / json 作为对话附件发送；置顶对话、重命名、对话信息、分享、退出登录全部可用；版本号改为读取 APK 真实版本。历史 3.21：模型目录固定，重启后不再重复下载；3.22：下载与加载拆分为独立按钮。3.16：aishell3 174 个音色按官方属性命名（性别/年龄组/口音 + 实测音高）。3.6：内置 aishell3 中文神经语音，全离线。</div>
         </div>
       </div>
     </section>
@@ -3299,7 +3384,8 @@ select.set__inp{appearance:none;background:transparent;border:0}
   const root = el('set');
   let stack = ['main'];
 
-  const LANGS = ['系统','中文（简体中文）','English','日本語','한국어','Deutsch','Français','Русский','العربية','Español'];
+  // 只有简体中文界面包；其余语言仅保留官方列表位置，明确标注「未支持」，不再假装能切换
+  const LANGS = ['跟随系统（简体中文）','中文（简体中文）','English（界面未支持）','日本語（界面未支持）','한국어（界面未支持）','Deutsch（界面未支持）','Français（界面未支持）','Русский（界面未支持）','العربية（界面未支持）','Español（界面未支持）'];
   const THEMES = [['system','系统'],['light','浅色'],['dark','深色']];
   const FS_NAMES = ['很小','较小','标准','较大','很大'];
 
@@ -3322,7 +3408,8 @@ select.set__inp{appearance:none;background:transparent;border:0}
     el('tgSysFont').classList.toggle('on', !!SET.sysFont);
     el('tgCollapse').classList.toggle('on', !!SET.collapse);
     el('tgOpt').classList.toggle('on', !!SET.opt);
-    el('valLang').textContent = SET.lang === 'zh' ? '中文（简体中文）' : (SET.lang === 'en' ? 'English' : '中文（简体中文）');
+    el('tgAutoTitle').classList.toggle('on', SET.autoTitle !== false);
+    el('valLang').textContent = '中文（简体中文）';
   }
 
   function show(name){
@@ -3346,7 +3433,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
     root.classList.add('show'); root.setAttribute('aria-hidden','false');
     stack = ['main']; show('main'); applyFont(); applyTheme();
     document.getElementById('app').classList.remove('sidebar-open');
-    let __ver = '3.26 (46)';
+    let __ver = '3.27 (47)';
     try{ if(typeof NATIVE !== 'undefined' && NATIVE && NATIVE.appVer){ const v = NATIVE.appVer(); if(v) __ver = v; } }catch(e){}
     el('valVer').textContent = __ver;
     el('updVer').textContent = 'DeepSeek(local) ' + __ver;
@@ -3366,13 +3453,16 @@ select.set__inp{appearance:none;background:transparent;border:0}
       const on = !tg.classList.contains('on'); tg.classList.toggle('on', on);
       if(tg.id === 'tgCollapse'){ SET.collapse = on; save(); toast(on ? '思考内容将自动折叠' : '思考内容保持展开'); }
       if(tg.id === 'tgOpt'){ SET.opt = on; save(); }
+      if(tg.id === 'tgAutoTitle'){ SET.autoTitle = on; save(); toast(on ? '已开启自动生成对话标题' : '已关闭自动生成对话标题'); }
       if(tg.id === 'tgSysFont'){ SET.sysFont = on; SET.fs = 2; save(); applyFont(); toast(on ? '字体将跟随系统' : '使用应用内字体大小'); }
       return;
     }
     const vc = e.target.closest('[data-voice]');
-    if(vc){ const t = '这是当前系统朗读音色的试听。'; if(window.NATIVE && NATIVE.speak) NATIVE.speak(t); else toast('安装 App 后可试听'); return; }
+    if(vc){ const t = '这是当前系统朗读音色的试听。'; if(typeof NATIVE !== 'undefined' && NATIVE && NATIVE.speak) NATIVE.speak(t); else toast('安装 App 后可试听'); return; }
     const ex = e.target.closest('[data-export]');
     if(ex){ exportAll(); return; }
+    const im = e.target.closest('[data-import]');
+    if(im){ el('importFile').click(); return; }
     const ca = e.target.closest('[data-clear-all]');
     if(ca){ clearAll(); return; }
     const dc = e.target.closest('[data-doc]');
@@ -3651,18 +3741,76 @@ select.set__inp{appearance:none;background:transparent;border:0}
   el('fsRange').addEventListener('input', e => { SET.fs = +e.target.value; save(); applyFont(); });
   el('fsRange').addEventListener('change', () => toast('字体大小：' + FS_NAMES[SET.fs]));
 
-  /* ---- 导出 / 清空 ---- */
+  /* ---- 导出 / 导入 / 清空 ---- */
   function allSessions(){ try{ return JSON.parse(localStorage.getItem('dsLocalSessions.v1') || '[]'); }catch(e){ return []; } }
+  function getLS(k, d){ try{ const v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; }catch(e){ return d; } }
+  function buildBackup(){
+    // html 不导出：重开时用纯文本重新渲染，文件小很多
+    const sessions = allSessions().map(s => ({ id:s.id, ts:s.ts, title:s.title, titled:s.titled,
+      msgs:(s.msgs || []).map(m => ({ role:m.role, text:m.text || '', reasoning: m.reasoning || '' })) }));
+    return {
+      app:'DeepSeek(local)', schema: 2, exportedAt: new Date().toISOString(),
+      sessions,
+      kb: getLS('dsKb', null),
+      settings: getLS('dsSettings', {}), think: getLS('dsThink', {}),
+      pinned: getLS('dsPinned', []), titles: getLS('dsTitles', {}),
+      shares: getLS('dsShares', []), stats: getLS('dsStats', []), profile: getLS('dsProfile', {})
+    };
+  }
   function exportAll(){
-    const data = allSessions();
-    if(!data.length){ toast('还没有历史对话'); return; }
-    const text = JSON.stringify(data, null, 2);
-    if(window.NATIVE && NATIVE.share){ NATIVE.share(text); toast('已调起分享，可保存到文件或发给别人'); return; }
+    const b = buildBackup();
+    const kbN = (b.kb && b.kb.docs) ? b.kb.docs.length : 0;
+    if(!b.sessions.length && !kbN){ toast('还没有可导出的数据'); return; }
+    const d = new Date();
+    const stamp = d.getFullYear() + String(d.getMonth()+1).padStart(2,'0') + String(d.getDate()).padStart(2,'0') + '-' + String(d.getHours()).padStart(2,'0') + String(d.getMinutes()).padStart(2,'0');
+    const name = 'deepseek-local-backup-' + stamp + '.json';
+    const text = JSON.stringify(b, null, 1);
+    const desc = b.sessions.length + ' 个对话' + (kbN ? '、' + kbN + ' 份知识库文档' : '') + '、设置与统计';
+    // 注意：NATIVE 是顶层 const（不是 window 属性），不能用 window.NATIVE 判断——3.26 及之前导出一直静默走了浏览器下载分支
+    if(typeof NATIVE !== 'undefined' && NATIVE && NATIVE.saveText){ NATIVE.saveText(name, text); toast('正在保存备份（' + desc + '）…'); return; }   // 成败由原生 save 事件提示
+    if(typeof NATIVE !== 'undefined' && NATIVE && NATIVE.share){ NATIVE.share(text); toast('已调起分享，可保存到文件或发给别人'); return; }
     const blob = new Blob([text], { type:'application/json' });
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob); a.download = 'deepseek-local-history.json'; a.click();
-    toast('已导出 ' + data.length + ' 个对话');
+    a.href = URL.createObjectURL(blob); a.download = name; a.click();
+    toast('已导出：' + desc);
   }
+  async function importBackup(text){
+    let j; try{ j = JSON.parse(text); }catch(e){ toast('不是有效的备份文件（JSON 解析失败）'); return; }
+    const bk = Array.isArray(j) ? { sessions: j } : j;   // 兼容旧版只导出会话数组
+    if(!bk || (!Array.isArray(bk.sessions) && !bk.kb)){ toast('这不是 DeepSeek(local) 的备份文件'); return; }
+    if(window.askBox){
+      const ok = await askBox('导入会合并历史对话（按 id 去重），并用备份里的知识库 / 设置覆盖当前内容，继续？', '导入');
+      if(!ok) return;
+    }
+    let added = 0;
+    if(Array.isArray(bk.sessions)){
+      const all = allSessions();
+      const ids = {};
+      all.forEach(s => { ids[s.id] = 1; });
+      bk.sessions.forEach(s => {
+        if(s && s.id && !ids[s.id] && Array.isArray(s.msgs)){
+          all.push({ id:s.id, ts:s.ts || Date.now(), title:s.title || '导入的对话', titled: !!s.titled, msgs: s.msgs });
+          ids[s.id] = 1; added++;
+        }
+      });
+      all.sort((x, y) => (y.ts || 0) - (x.ts || 0));
+      try{ localStorage.setItem('dsLocalSessions.v1', JSON.stringify(all.slice(0, 60))); }
+      catch(e){ toast('历史对话太多，存不下：空间不足'); }
+    }
+    if(bk.kb && Array.isArray(bk.kb.docs)){ try{ localStorage.setItem('dsKb', JSON.stringify(bk.kb)); }catch(e){ toast('知识库太大存不下，未导入知识库'); } }
+    const map = { settings:'dsSettings', think:'dsThink', pinned:'dsPinned', titles:'dsTitles', shares:'dsShares', stats:'dsStats', profile:'dsProfile' };
+    Object.keys(map).forEach(k => { if(bk[k] != null){ try{ localStorage.setItem(map[k], JSON.stringify(bk[k])); }catch(e){} } });
+    toast('已导入 ' + added + ' 个对话，正在刷新…');
+    setTimeout(() => { try{ location.reload(); }catch(e){} }, 800);
+  }
+  document.addEventListener('change', e => {
+    if(!e.target || e.target.id !== 'importFile') return;
+    const f = (e.target.files || [])[0];
+    e.target.value = '';
+    if(!f) return;
+    if(f.size > 24 * 1024 * 1024){ toast('备份文件太大（超过 24MB）'); return; }
+    try{ f.text().then(importBackup).catch(() => toast('读取备份文件失败')); }catch(err){ toast('读取备份文件失败'); }
+  });
   function clearAll(){
     if(typeof STORE !== 'undefined' && STORE && typeof STORE.clearAll === 'function'){ STORE.clearAll(); }
     else { try{ localStorage.removeItem('dsLocalSessions.v1'); }catch(e){} }
@@ -3704,11 +3852,11 @@ select.set__inp{appearance:none;background:transparent;border:0}
   const LS = { api:'dsApi', kb:'dsKb' };
   const API = Object.assign({
     base:'https://api.deepseek.com', key:'', model:'deepseek-chat',
-    provider:'local', embedBase:'', embedKey:'', embedModel:'text-embedding-3-small'
+    provider:'local', embedBase:'', embedKey:'', embedModel:'text-embedding-3-small', searchUrl:''
   }, (()=>{ try{ return JSON.parse(localStorage.getItem(LS.api)||'{}'); }catch(e){ return {}; } })());
   const saveApi = () => { try{ localStorage.setItem(LS.api, JSON.stringify(API)); }catch(e){} };
 
-  const KB = Object.assign({ on:true, docs:[], chunks:[], dim:384, src:'lex' },
+  const KB = Object.assign({ on:true, docs:[], chunks:[], dim:384, src:'lex', thr:0.05, topk:3 },
     (()=>{ try{ return JSON.parse(localStorage.getItem(LS.kb)||'{}'); }catch(e){ return {}; } })());
   KB.docs = KB.docs || []; KB.chunks = KB.chunks || [];
   const saveKb = () => { try{ localStorage.setItem(LS.kb, JSON.stringify(KB)); }catch(e){ toast('知识库太大，存不下了，先删几份文档'); } };
@@ -3757,40 +3905,74 @@ select.set__inp{appearance:none;background:transparent;border:0}
   function withTimeout(p, ms){
     return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
   }
+  function parseRssItems(text, k){
+    const out = [];
+    try{
+      const doc = new DOMParser().parseFromString(text, 'text/xml');
+      Array.prototype.slice.call(doc.querySelectorAll('item')).slice(0, k).forEach(it => {
+        const g = tag => { const n = it.querySelector(tag); return n ? (n.textContent || '').trim() : ''; };
+        out.push({ t: g('title'), d: g('description').replace(/<[^>]+>/g, ''), u: g('link') });
+      });
+    }catch(e){}
+    return out;
+  }
+  function parseJsonItems(text, k){
+    const out = [];
+    try{
+      const j = JSON.parse(text);
+      const arr = j.results || j.items || j.data || j.organic || [];
+      arr.slice(0, k).forEach(it => {
+        if(!it || typeof it !== 'object') return;
+        out.push({ t: String(it.title || it.name || it.t || ''), d: String(it.content || it.snippet || it.description || it.s || ''),
+                   u: String(it.url || it.link || it.href || '') });
+      });
+    }catch(e){}
+    return out.filter(x => x.t || x.u);
+  }
+  function parseDdg(text, k){
+    const out = [];
+    try{
+      const doc = new DOMParser().parseFromString(text, 'text/html');
+      Array.prototype.slice.call(doc.querySelectorAll('.result')).slice(0, k).forEach(it => {
+        const a = it.querySelector('.result__a'), sn = it.querySelector('.result__snippet');
+        out.push({ t: (a && a.textContent || '').trim(), d: (sn && sn.textContent || '').trim(), u: a ? (a.getAttribute('href') || '') : '' });
+      });
+    }catch(e){}
+    return out;
+  }
   async function webSearch(q, k){
     k = k || 5;
     if(Date.now() < searchBackoffUntil) return '';
     try{ if(typeof navigator !== 'undefined' && navigator.onLine === false) return ''; }catch(e){}
+    const tryOne = async (fn, ms) => { try{ return await withTimeout(fn(), ms || 6000); }catch(e){ return null; } };
+    let items = [];
+    // 0) 自定义搜索接口（设置→API 接入→搜索 URL）：{q} 占位；RSS / DuckDuckGo HTML / JSON 都能解析
+    if(API.searchUrl){
+      const u = API.searchUrl.indexOf('{q}') >= 0 ? API.searchUrl.split('{q}').join(encodeURIComponent(q)) : (API.searchUrl + encodeURIComponent(q));
+      const r = await tryOne(() => httpGet(u, {}), 7000);
+      if(r && r.status === 200 && r.text){
+        if(r.text.indexOf('<rss') >= 0 || r.text.indexOf('<item>') >= 0) items = parseRssItems(r.text, k);
+        if(!items.length && r.text.indexOf('result__a') >= 0) items = parseDdg(r.text, k);
+        if(!items.length) items = parseJsonItems(r.text, k);
+        if(!items.length) toast('自定义搜索接口返回了无法识别的内容（支持 RSS / DuckDuckGo HTML / JSON），已改用内置搜索');
+      }
+    }
     // 1) Bing RSS（返回干净 XML，国内可直连）
-    try{
-      const url = 'https://www.bing.com/search?format=rss&count=' + k + '&q=' + encodeURIComponent(q);
-      const res = await withTimeout(httpGet(url, {}), 6000);
-      if(res.status === 200 && res.text.indexOf('<rss') >= 0){
-        const doc = new DOMParser().parseFromString(res.text, 'text/xml');
-        const items = Array.prototype.slice.call(doc.querySelectorAll('item')).slice(0, k);
-        const lines = items.map((it, i) => {
-          const g = tag => { const n = it.querySelector(tag); return n ? (n.textContent || '').trim() : ''; };
-          return '[' + (i + 1) + '] ' + g('title') + '\n' + g('description') + '\n' + g('link');
-        });
-        const out = lines.join('\n\n').trim();
-        if(out) return out;
-      }
-    }catch(e){}
+    if(!items.length){
+      const r = await tryOne(() => httpGet('https://www.bing.com/search?format=rss&count=' + k + '&q=' + encodeURIComponent(q), {}));
+      if(r && r.status === 200 && r.text && r.text.indexOf('<rss') >= 0) items = parseRssItems(r.text, k);
+    }
     // 2) DuckDuckGo 简版 HTML
-    try{
-      const res = await withTimeout(httpGet('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), {}), 6000);
-      if(res.status === 200){
-        const doc = new DOMParser().parseFromString(res.text, 'text/html');
-        const items = Array.prototype.slice.call(doc.querySelectorAll('.result')).slice(0, k);
-        const lines = items.map((it, i) => {
-          const a = it.querySelector('.result__a'), sn = it.querySelector('.result__snippet');
-          return '[' + (i + 1) + '] ' + ((a && a.textContent || '').trim()) + '\n' + ((sn && sn.textContent || '').trim()) + (a ? '\n' + (a.getAttribute('href') || '') : '');
-        });
-        const out = lines.join('\n\n').trim();
-        if(out) return out;
-      }
-    }catch(e){}
-    // 两次都失败：暂停 60 秒再试，避免没网时每条消息都等超时
+    if(!items.length){
+      const r = await tryOne(() => httpGet('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), {}));
+      if(r && r.status === 200 && r.text) items = parseDdg(r.text, k);
+    }
+    if(items.length){
+      window.__dsPendingSources = items.map(x => ({ t: x.t, u: x.u }));   // 回答结束后渲染成可点击的来源
+      const out = items.map((x, i) => '[' + (i + 1) + '] ' + x.t + '\n' + x.d + (x.u ? '\n' + x.u : '')).join('\n\n').trim();
+      if(out) return out;
+    }
+    // 都失败：暂停 60 秒再试，避免没网时每条消息都等超时
     searchBackoffUntil = Date.now() + 60000;
     try{ toast('联网搜索暂时不可用（可能没网），本次直接回答'); }catch(e){}
     return '';
@@ -3914,12 +4096,16 @@ select.set__inp{appearance:none;background:transparent;border:0}
     return d / (Math.sqrt(na) * Math.sqrt(nb) || 1);
   }
   async function kbSearch(q, k){
+    window.__dsLastKbHits = [];
     if(!KB.on || !KB.chunks.length) return '';
-    k = k || 3;
+    k = k || KB.topk || 3;
+    const thr = (KB.thr == null ? 0.05 : +KB.thr);   // 3.27：引用阈值可在知识库页调（0.01 ~ 0.60）
     let qv;
     try{ qv = (await embedTexts([q]))[0]; }catch(e){ return ''; }
+    if(!qv) return '';
     const scored = KB.chunks.map(c => ({ c, s: cos(qv, c.v) }))
-      .sort((a,b) => b.s - a.s).slice(0, k).filter(x => x.s > 0.05);
+      .sort((a,b) => b.s - a.s).slice(0, k).filter(x => x.s > thr);
+    window.__dsLastKbHits = scored.map(x => ({ doc: x.c.doc, s: +x.s.toFixed(3), t: x.c.t }));
     if(!scored.length) return '';
     return scored.map((x, i) => `[${i+1}] （${x.c.doc}）\n${x.c.t}`).join('\n\n');
   }
@@ -3961,6 +4147,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
     window.respond = async function(q){
       let aug = q;
       let sysNote = '';
+      window.__dsPendingSources = null;
       try{
         const cur = LM_MODELS.find(m => m.file === LM.modelName || m.id === LM.modelId) || {};
         const canNative = !!cur.think;
@@ -4017,7 +4204,8 @@ select.set__inp{appearance:none;background:transparent;border:0}
   /* ---------- 界面 ---------- */
   function kbStatText(){
     const n = KB.docs.length, c = KB.chunks.length;
-    return n ? (n + ' 份文档 · ' + c + ' 个片段 · ' + (KB.src === 'api' ? 'API 嵌入' : '内置词向量')) : '还没有文档';
+    const srcName = KB.src === 'api' ? 'API 嵌入' : (KB.src === 'gguf' ? '本地 GGUF 嵌入' : '内置词向量');
+    return n ? (n + ' 份文档 · ' + c + ' 个片段（上限 600）· ' + srcName + ' · 阈值 ' + (+(KB.thr == null ? 0.05 : KB.thr)).toFixed(2)) : '还没有文档';
   }
   function renderKb(){
     const st = $('#kbStat'); if(!st) return;
@@ -4026,7 +4214,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
     if(list){
       list.innerHTML = KB.docs.length
         ? '<div class="set__card" style="margin-top:14px">' + KB.docs.map(d =>
-            `<div class="kb__row"><div class="kb__name">${esc(d.name)}<div class="kb__meta">${(d.size/1024).toFixed(1)} KB · ${d.chunks} 段</div></div><button class="lk__del" data-kbdel="${d.id}"><svg class="icon"><use href="#i-x"/></svg></button></div>`).join('') + '</div>'
+            `<div class="kb__row" data-kbview="${esc(d.id)}" style="cursor:pointer"><div class="kb__name">${esc(d.name)}<div class="kb__meta">${(d.size/1024).toFixed(1)} KB · ${d.chunks} 段 · 点开看片段</div></div><button class="lk__del" data-kbdel="${esc(d.id)}" aria-label="删除"><svg class="icon"><use href="#i-x"/></svg></button></div>`).join('') + '</div>'
         : '';
     }
     const tg = $('#tgKb'); if(tg) tg.classList.toggle('on', !!KB.on);
@@ -4054,11 +4242,18 @@ select.set__inp{appearance:none;background:transparent;border:0}
       };
     }
     const v = $('#valKb'); if(v) v.textContent = KB.docs.length ? KB.docs.length + ' 份' : '空';
+    const th = $('#kbThr');
+    if(th){
+      const tv = KB.thr == null ? 0.05 : +KB.thr;
+      th.value = Math.round(tv * 100);
+      const lab = $('#kbThrVal'); if(lab) lab.textContent = tv.toFixed(2);
+    }
   }
   function renderApi(){
     const set = (id, v) => { const e = $(id); if(e) e.value = v == null ? '' : v; };
     set('#apiBase', API.base); set('#apiKey', API.key); set('#apiModel', API.model);
     set('#apiEmbedBase', API.embedBase); set('#apiEmbedKey', API.embedKey); set('#apiEmbedModel', API.embedModel);
+    set('#apiSearch', API.searchUrl);
     const p = $('#apiProvider'); if(p) p.value = API.provider || 'local';
     const v = $('#valApi'); if(v) v.textContent = API.key ? ('已配置 · ' + (API.model || 'deepseek-chat')) : (API.provider === 'api' ? '嵌入已配' : '未配置');
   }
@@ -4080,15 +4275,38 @@ select.set__inp{appearance:none;background:transparent;border:0}
       vecs.forEach((v, i) => KB.chunks.push({ doc: f.name, d: doc.id, t: parts[i], v }));
       KB.docs.unshift(doc);
     }
-    if(KB.chunks.length > 600) KB.chunks = KB.chunks.slice(0, 600);
+    let over = false;
+    if(KB.chunks.length > 600){
+      KB.chunks = KB.chunks.slice(0, 600);
+      // 被截掉的片段要同步扣减各文档的片段计数，否则列表里的段数对不上
+      KB.docs.forEach(d => { d.chunks = KB.chunks.filter(c => c.d === d.id).length; });
+      KB.docs = KB.docs.filter(d => d.chunks > 0);
+      over = true;
+    }
     saveKb(); renderKb();
-    toast('知识库已更新：' + KB.docs.length + ' 份文档');
+    toast(over ? '已到 600 片段上限，多出来的片段没保存；删掉不用的文档再加' : ('知识库已更新：' + KB.docs.length + ' 份文档'));
   }
 
   document.addEventListener('click', async e => {
     if(e.target.closest('[data-go="kb"]')){ setTimeout(renderKb, 80); return; }
     if(e.target.closest('[data-go="api"]')){ setTimeout(renderApi, 80); return; }
     if(e.target.closest('#kbAdd')){ $('#kbFile') && $('#kbFile').click(); return; }
+    const kv = e.target.closest('[data-kbview]');
+    if(kv && !e.target.closest('[data-kbdel]')){
+      const id = kv.getAttribute('data-kbview');
+      const doc = KB.docs.find(d => d.id === id);
+      const chs = KB.chunks.filter(c => c.d === id);
+      if(!doc) return;
+      const wrap = document.createElement('div'); wrap.className = 'askbox show kbview';
+      wrap.innerHTML = '<div class="askbox__bd"></div><div class="askbox__panel"><div class="askbox__msg" style="text-align:left">' +
+        esc(doc.name) + ' · ' + chs.length + ' 个片段（按入库顺序）</div>' +
+        '<div style="max-height:52vh;overflow:auto;text-align:left;margin:4px 0 10px">' +
+        (chs.length ? chs.map((c, i) => '<div class="kbview__it"><b>#' + (i + 1) + '</b> ' + esc(c.t) + '</div>').join('') : '<div class="kb__meta">这份文档的片段已被上限截掉</div>') +
+        '</div><div class="askbox__row"><button class="askbox__btn" data-kbclose>关闭</button></div></div>';
+      document.body.appendChild(wrap);
+      wrap.addEventListener('click', ev => { if(ev.target.closest('[data-kbclose]') || ev.target.classList.contains('askbox__bd')) wrap.remove(); });
+      return;
+    }
     const del = e.target.closest('[data-kbdel]');
     if(del){
       const id = del.getAttribute('data-kbdel');
@@ -4115,6 +4333,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
       API.embedBase = ($('#apiEmbedBase')||{}).value || '';
       API.embedKey = ($('#apiEmbedKey')||{}).value || '';
       API.embedModel = ($('#apiEmbedModel')||{}).value || '';
+      API.searchUrl = (($('#apiSearch')||{}).value || '').trim();
       saveApi(); renderApi();
       const sv = $('#apiSaved'); if(sv){ sv.textContent = '已保存'; setTimeout(()=>{ sv.textContent=''; }, 1500); }
       toast('API 设置已保存');
@@ -4134,6 +4353,14 @@ select.set__inp{appearance:none;background:transparent;border:0}
     }
   });
 
+  document.addEventListener('input', e => {
+    if(e.target && e.target.id === 'kbThr'){
+      KB.thr = (+e.target.value) / 100;
+      const lab = $('#kbThrVal'); if(lab) lab.textContent = KB.thr.toFixed(2);
+      clearTimeout(window.__kbThrT);
+      window.__kbThrT = setTimeout(saveKb, 300);
+    }
+  });
   document.addEventListener('change', e => {
     if(e.target && e.target.id === 'kbFile'){
       const files = Array.prototype.slice.call(e.target.files || []);
@@ -4162,6 +4389,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
 (function(){
   var q = function(id){ return document.getElementById(id); };
   function B(){ return window.NativeLM || null; }
+  var ready = false, speakers = 174, pendingSpeak = -1, pendingName = '';
   function show(o){
     var st = q('ttsLocalState');
     if(st) st.textContent = o.state === 'ready' ? '已就绪' : (o.state === 'loading' ? '加载中…' : (o.state === 'error' ? '错误' : o.state));
@@ -4169,12 +4397,12 @@ select.set__inp{appearance:none;background:transparent;border:0}
     if(box) box.textContent = '诊断：' + (o.step || '-') + ' · ' + (o.state || '-') + ' · ' + (o.msg || '') + (o.rate ? ' · ' + o.rate + 'Hz' : '') + (o.ms ? ' · 合成 ' + o.ms + 'ms' : '');
     if(o.speakers) speakers = o.speakers;
     if(o.state === 'ready') ready = true;
+    if(o.state === 'error') ready = false;
     return o;
   }
   function parse(d){
     try{ return JSON.parse(d); }catch(e){ return { state:'error', step:'js', msg:String(d) }; }
   }
-  var ready = false, speakers = 174;
   function list(){
     var box = q('ttsLocalList'); if(!box || box.dataset.done) return; box.dataset.done = '1';
     var rows = [];
@@ -4195,14 +4423,33 @@ select.set__inp{appearance:none;background:transparent;border:0}
     try{ return show(parse(b[name].apply(b, args || []))); }
     catch(err){ return show({ state:'error', step:'js', msg:(err && err.message) || String(err) }); }
   }
+  // 3.27：ttsInit 改为后台加载，立即返回 loading；加载完成后原生发 {"type":"tts","diag":"..."} → dstts 事件
+  function kickInit(){
+    var o = call('ttsInit');
+    var btn = q('ttsLocalInit');
+    if(btn && o && o.state === 'loading'){ btn.textContent = '加载中…'; btn.disabled = true; }
+    return o;
+  }
+  function resetInitBtn(){ var btn = q('ttsLocalInit'); if(btn){ btn.textContent = '初始化'; btn.disabled = false; } }
+  function speakSid(sid, label){
+    return call('ttsSpeak', [label || ('你好，我是 ' + (((window.DS_SPEAKERS || [])[sid] || {}).name || ('音色 ' + sid))), sid, 1.0]);
+  }
+  window.addEventListener('dstts', function(e){
+    var o = parse((e.detail || {}).diag || '{}');
+    show(o);
+    resetInitBtn();
+    if(o.state === 'ready'){
+      list();
+      if(pendingSpeak >= 0){ var sid = pendingSpeak; pendingSpeak = -1; speakSid(sid, pendingName); }
+    } else if(o.state === 'error'){
+      pendingSpeak = -1;
+      toast('本地音色加载失败：' + (o.msg || '未知错误'));
+    }
+  });
   document.addEventListener('click', function(e){
     if(e.target.closest('#ttsLocalInit')){
-      var btn = q('ttsLocalInit'); btn.textContent = '加载中…'; btn.disabled = true;
-      setTimeout(function(){
-        var o = call('ttsInit');
-        if(o && o.state === 'ready') list();
-        btn.textContent = '初始化'; btn.disabled = false;
-      }, 30);
+      var o0 = kickInit();
+      if(o0 && o0.state === 'ready'){ list(); resetInitBtn(); }
       return;
     }
     var row = e.target.closest('[data-spk]');
@@ -4218,23 +4465,34 @@ select.set__inp{appearance:none;background:transparent;border:0}
       });
       var vv = document.getElementById('valVoice'); if(vv) vv.textContent = '本地 · ' + (((window.DS_SPEAKERS || [])[v] || {}).name || ('音色 #' + v));
       var s1 = (window.DS_SPEAKERS || [])[v] || {};
-      var btn = call('ttsSpeak', ['你好，我是' + (s1.name || ('音色 ' + v)) + '，以后朗读就用我。', v, 1.0]);
+      var label = '你好，我是' + (s1.name || ('音色 ' + v)) + '，以后朗读就用我。';
+      if(!ready){ pendingSpeak = v; pendingName = label; kickInit(); toast('首次使用要先加载 30MB 模型，加载完会自动试听'); return; }
+      speakSid(v, label);
       return;
     }
     var sp = e.target.closest('[data-ttsplay]');
     if(sp){
-      if(!ready){ show({ state:'error', step:'ui', msg:'先点上面的「初始化」' }); return; }
       var sid = +sp.dataset.ttsplay;
       try{ localStorage.setItem('dsLocalVoice', String(sid)); }catch(err){}
       document.querySelectorAll('#ttsLocalList .vtest').forEach(function(b){ b.textContent = (+b.dataset.ttsplay === sid) ? '使用中' : '试听'; });
+      if(!ready){ pendingSpeak = sid; pendingName = '你好，这是试听。'; kickInit(); toast('首次使用要先加载 30MB 模型，加载完会自动试听'); return; }
       var rate = +((q('ttsRate') || {}).value || 10) / 10;
-      call('ttsSpeak', ['你好，我是 DeepSeek 本地版，这是音色编号 ' + sid + '。', sid, 2.0 - rate]);
+      call('ttsSpeak', ['你好，这是试听。', sid, 2.0 - rate]);
     }
   }, true);
 })();
 </script>
 
-
 <script>window.DS_SPEAKERS=[{"i": 0, "f0": 286, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0005"}, {"i": 1, "f0": 258, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0009"}, {"i": 2, "f0": 267, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB0011"}, {"i": 3, "f0": 250, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0012"}, {"i": 4, "f0": 200, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0016"}, {"i": 5, "f0": 286, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0018"}, {"i": 6, "f0": 258, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0033"}, {"i": 7, "f0": 205, "spd": "语速偏快", "name": "女声 · 青年 · 北方口音", "id": "SSB0038"}, {"i": 8, "f0": 276, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0043"}, {"i": 9, "f0": 216, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0057"}, {"i": 10, "f0": 151, "spd": "语速适中", "name": "男声 · 青年 · 北方口音", "id": "SSB0073"}, {"i": 11, "f0": 267, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0080"}, {"i": 12, "f0": 242, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0112"}, {"i": 13, "f0": 190, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0122"}, {"i": 14, "f0": 296, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0133"}, {"i": 15, "f0": 157, "spd": "语速适中", "name": "男声 · 青年 · 南方口音", "id": "SSB0139"}, {"i": 16, "f0": 200, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0145"}, {"i": 17, "f0": 276, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB0149"}, {"i": 18, "f0": 222, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0193"}, {"i": 19, "f0": 229, "spd": "语速适中", "name": "女声 · 中青年 · 南方口音", "id": "SSB0197"}, {"i": 20, "f0": 250, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0200"}, {"i": 21, "f0": 157, "spd": "语速适中", "name": "男声 · 青年 · 北方口音", "id": "SSB0241"}, {"i": 22, "f0": 276, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0246"}, {"i": 23, "f0": 200, "spd": "语速适中", "name": "男声 · 中青年 · 北方口音", "id": "SSB0261"}, {"i": 24, "f0": 229, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB0267"}, {"i": 25, "f0": 157, "spd": "语速偏慢", "name": "男声 · 青年 · 北方口音", "id": "SSB0273"}, {"i": 26, "f0": 250, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0287"}, {"i": 27, "f0": 205, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB0288"}, {"i": 28, "f0": 267, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0299"}, {"i": 29, "f0": 211, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0307"}, {"i": 30, "f0": 276, "spd": "语速适中", "name": "女声 · 中年 · 北方口音", "id": "SSB0309"}, {"i": 31, "f0": 296, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0315"}, {"i": 32, "f0": 205, "spd": "语速适中", "name": "男声 · 青年 · 北方口音", "id": "SSB0316"}, {"i": 33, "f0": 296, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB0323"}, {"i": 34, "f0": 296, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0338"}, {"i": 35, "f0": 267, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0339"}, {"i": 36, "f0": 222, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB0341"}, {"i": 37, "f0": 250, "spd": "语速适中", "name": "女声 · 青年 · 其他口音", "id": "SSB0342"}, {"i": 38, "f0": 242, "spd": "语速适中", "name": "女声 · 中年 · 北方口音", "id": "SSB0354"}, {"i": 39, "f0": 286, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0366"}, {"i": 40, "f0": 148, "spd": "语速适中", "name": "男声 · 青年 · 南方口音", "id": "SSB0375"}, {"i": 41, "f0": 267, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0379"}, {"i": 42, "f0": 320, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0380"}, {"i": 43, "f0": 308, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB0382"}, {"i": 44, "f0": 320, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB0385"}, {"i": 45, "f0": 250, "spd": "语速适中", "name": "女声 · 童声 · 北方口音", "id": "SSB0393"}, {"i": 46, "f0": 148, "spd": "语速适中", "name": "男声 · 青年 · 北方口音", "id": "SSB0394"}, {"i": 47, "f0": 235, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0395"}, {"i": 48, "f0": 186, "spd": "语速适中", "name": "男声 · 中青年 · 北方口音", "id": "SSB0407"}, {"i": 49, "f0": 286, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB0415"}, {"i": 50, "f0": 222, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0426"}, {"i": 51, "f0": 222, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0427"}, {"i": 52, "f0": 296, "spd": "语速适中", "name": "男声 · 中年 · 北方口音", "id": "SSB0434"}, {"i": 53, "f0": 216, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0435"}, {"i": 54, "f0": 200, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0470"}, {"i": 55, "f0": 333, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB0482"}, {"i": 56, "f0": 216, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0502"}, {"i": 57, "f0": 190, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB0534"}, {"i": 58, "f0": 125, "spd": "语速适中", "name": "男声 · 青年 · 北方口音", "id": "SSB0535"}, {"i": 59, "f0": 235, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB0539"}, {"i": 60, "f0": 143, "spd": "语速适中", "name": "男声 · 青年 · 北方口音", "id": "SSB0544"}, {"i": 61, "f0": 242, "spd": "语速偏快", "name": "女声 · 青年 · 北方口音", "id": "SSB0565"}, {"i": 62, "f0": 267, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0570"}, {"i": 63, "f0": 267, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0578"}, {"i": 64, "f0": 276, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0588"}, {"i": 65, "f0": 182, "spd": "语速适中", "name": "男声 · 中青年 · 北方口音", "id": "SSB0590"}, {"i": 66, "f0": 308, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0594"}, {"i": 67, "f0": 258, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB0599"}, {"i": 68, "f0": 70, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB0601"}, {"i": 69, "f0": 138, "spd": "语速适中", "name": "男声 · 青年 · 北方口音", "id": "SSB0603"}, {"i": 70, "f0": 333, "spd": "语速适中", "name": "女声 · 中年 · 北方口音", "id": "SSB0606"}, {"i": 71, "f0": 258, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB0607"}, {"i": 72, "f0": 174, "spd": "语速偏慢", "name": "男声 · 中青年 · 北方口音", "id": "SSB0609"}, {"i": 73, "f0": 267, "spd": "语速偏慢", "name": "女声 · 中青年 · 北方口音", "id": "SSB0614"}, {"i": 74, "f0": 133, "spd": "语速适中", "name": "男声 · 青年 · 南方口音", "id": "SSB0623"}, {"i": 75, "f0": 148, "spd": "语速适中", "name": "男声 · 青年 · 北方口音", "id": "SSB0629"}, {"i": 76, "f0": 151, "spd": "语速偏慢", "name": "男声 · 青年 · 南方口音", "id": "SSB0631"}, {"i": 77, "f0": 250, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB0632"}, {"i": 78, "f0": 296, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB0666"}, {"i": 79, "f0": 250, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0668"}, {"i": 80, "f0": 205, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB0671"}, {"i": 81, "f0": 242, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0686"}, {"i": 82, "f0": 258, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB0700"}, {"i": 83, "f0": 104, "spd": "语速适中", "name": "男声 · 中青年 · 北方口音", "id": "SSB0710"}, {"i": 84, "f0": 250, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0720"}, {"i": 85, "f0": 258, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0723"}, {"i": 86, "f0": 258, "spd": "语速适中", "name": "女声 · 中年 · 北方口音", "id": "SSB0737"}, {"i": 87, "f0": 242, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0746"}, {"i": 88, "f0": 216, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0748"}, {"i": 89, "f0": 216, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0751"}, {"i": 90, "f0": 211, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0758"}, {"i": 91, "f0": 211, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0760"}, {"i": 92, "f0": 276, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0762"}, {"i": 93, "f0": 211, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0778"}, {"i": 94, "f0": 178, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB0780"}, {"i": 95, "f0": 113, "spd": "语速适中", "name": "男声 · 中青年 · 北方口音", "id": "SSB0784"}, {"i": 96, "f0": 195, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0786"}, {"i": 97, "f0": 235, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB0794"}, {"i": 98, "f0": 364, "spd": "语速适中", "name": "男声 · 青年 · 北方口音", "id": "SSB0817"}, {"i": 99, "f0": 235, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0851"}, {"i": 100, "f0": 157, "spd": "语速适中", "name": "男声 · 青年 · 北方口音", "id": "SSB0863"}, {"i": 101, "f0": 195, "spd": "语速偏慢", "name": "女声 · 中青年 · 北方口音", "id": "SSB0871"}, {"i": 102, "f0": 178, "spd": "语速偏慢", "name": "男声 · 青年 · 北方口音", "id": "SSB0887"}, {"i": 103, "f0": 296, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB0913"}, {"i": 104, "f0": 205, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB0915"}, {"i": 105, "f0": 333, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB0919"}, {"i": 106, "f0": 170, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB0935"}, {"i": 107, "f0": 170, "spd": "语速偏慢", "name": "男声 · 青年 · 北方口音", "id": "SSB0966"}, {"i": 108, "f0": 258, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB0987"}, {"i": 109, "f0": 296, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB1008"}, {"i": 110, "f0": 151, "spd": "语速偏慢", "name": "男声 · 青年 · 南方口音", "id": "SSB1020"}, {"i": 111, "f0": 148, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1024"}, {"i": 112, "f0": 308, "spd": "语速偏慢", "name": "女声 · 中年 · 北方口音", "id": "SSB1050"}, {"i": 113, "f0": 170, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB1055"}, {"i": 114, "f0": 190, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB1056"}, {"i": 115, "f0": 308, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB1064"}, {"i": 116, "f0": 320, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB1072"}, {"i": 117, "f0": 182, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB1091"}, {"i": 118, "f0": 286, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB1096"}, {"i": 119, "f0": 133, "spd": "语速适中", "name": "男声 · 中青年 · 南方口音", "id": "SSB1100"}, {"i": 120, "f0": 66, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1108"}, {"i": 121, "f0": 267, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB1115"}, {"i": 122, "f0": 296, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB1125"}, {"i": 123, "f0": 222, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB1131"}, {"i": 124, "f0": 119, "spd": "语速偏慢", "name": "男声 · 青年 · 南方口音", "id": "SSB1136"}, {"i": 125, "f0": 267, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB1138"}, {"i": 126, "f0": 242, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1161"}, {"i": 127, "f0": 286, "spd": "语速偏慢", "name": "女声 · 中青年 · 北方口音", "id": "SSB1203"}, {"i": 128, "f0": 276, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB1204"}, {"i": 129, "f0": 250, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB1218"}, {"i": 130, "f0": 140, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1221"}, {"i": 131, "f0": 114, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB1253"}, {"i": 132, "f0": 286, "spd": "语速偏慢", "name": "女声 · 中年 · 北方口音", "id": "SSB1320"}, {"i": 133, "f0": 250, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB1341"}, {"i": 134, "f0": 308, "spd": "语速偏慢", "name": "女声 · 中青年 · 北方口音", "id": "SSB1366"}, {"i": 135, "f0": 286, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1377"}, {"i": 136, "f0": 131, "spd": "语速偏慢", "name": "男声 · 青年 · 南方口音", "id": "SSB1383"}, {"i": 137, "f0": 94, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB1385"}, {"i": 138, "f0": 85, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1392"}, {"i": 139, "f0": 267, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB1393"}, {"i": 140, "f0": 143, "spd": "语速偏慢", "name": "男声 · 青年 · 北方口音", "id": "SSB1408"}, {"i": 141, "f0": 186, "spd": "语速偏慢", "name": "女声 · 中青年 · 北方口音", "id": "SSB1431"}, {"i": 142, "f0": 222, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB1437"}, {"i": 143, "f0": 151, "spd": "语速偏慢", "name": "男声 · 青年 · 北方口音", "id": "SSB1448"}, {"i": 144, "f0": 222, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB1555"}, {"i": 145, "f0": 276, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB1563"}, {"i": 146, "f0": 205, "spd": "语速适中", "name": "女声 · 青年 · 其他口音", "id": "SSB1567"}, {"i": 147, "f0": 250, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB1575"}, {"i": 148, "f0": 229, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB1585"}, {"i": 149, "f0": 235, "spd": "语速适中", "name": "女声 · 青年 · 南方口音", "id": "SSB1593"}, {"i": 150, "f0": 229, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1607"}, {"i": 151, "f0": 92, "spd": "语速适中", "name": "男声 · 青年 · 南方口音", "id": "SSB1624"}, {"i": 152, "f0": 286, "spd": "语速偏慢", "name": "女声 · 中青年 · 南方口音", "id": "SSB1625"}, {"i": 153, "f0": 160, "spd": "语速偏慢", "name": "男声 · 中青年 · 北方口音", "id": "SSB1630"}, {"i": 154, "f0": 100, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1650"}, {"i": 155, "f0": 216, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1670"}, {"i": 156, "f0": 195, "spd": "语速偏慢", "name": "男声 · 青年 · 北方口音", "id": "SSB1684"}, {"i": 157, "f0": 222, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1686"}, {"i": 158, "f0": 186, "spd": "语速偏慢", "name": "女声 · 中青年 · 北方口音", "id": "SSB1699"}, {"i": 159, "f0": 143, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1711"}, {"i": 160, "f0": 88, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1759"}, {"i": 161, "f0": 229, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1806"}, {"i": 162, "f0": 140, "spd": "语速偏慢", "name": "女声 · 中青年 · 北方口音", "id": "SSB1828"}, {"i": 163, "f0": 160, "spd": "语速偏慢", "name": "男声 · 青年 · 南方口音", "id": "SSB1831"}, {"i": 164, "f0": 222, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB1832"}, {"i": 165, "f0": 211, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1837"}, {"i": 166, "f0": 276, "spd": "语速偏慢", "name": "女声 · 青年 · 南方口音", "id": "SSB1846"}, {"i": 167, "f0": 148, "spd": "语速适中", "name": "男声 · 青年 · 北方口音", "id": "SSB1863"}, {"i": 168, "f0": 216, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1878"}, {"i": 169, "f0": 105, "spd": "语速适中", "name": "女声 · 中青年 · 北方口音", "id": "SSB1891"}, {"i": 170, "f0": 286, "spd": "语速适中", "name": "女声 · 青年 · 北方口音", "id": "SSB1918"}, {"i": 171, "f0": 182, "spd": "语速适中", "name": "男声 · 青年 · 北方口音", "id": "SSB1935"}, {"i": 172, "f0": 276, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1939"}, {"i": 173, "f0": 222, "spd": "语速偏慢", "name": "女声 · 青年 · 北方口音", "id": "SSB1956"}];</script>
+<style id="ds27-css">
+/* 3.27 修复：设置页 .set 的 z-index 是 90，而确认弹窗 .askbox 只有 60、toast 只有 80 —— 在设置里弹出的确认框/提示会被设置页盖住看不见。这里把它们提到设置页之上 */
+.askbox{z-index:96}
+.toast{z-index:99}
+.srclist{margin:6px 0 4px;padding:8px 10px;border-radius:10px;background:rgba(127,127,127,.08);font-size:12.5px;line-height:1.7}
+.srclist__h{font-weight:600;margin-bottom:2px;opacity:.72}
+.srclist__i{display:block;color:#4d6bfe;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kbview__it{padding:7px 9px;margin:5px 0;border-radius:8px;background:rgba(127,127,127,.08);font-size:12.5px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+html[data-theme="dark"] .srclist,html[data-theme="dark"] .kbview__it{background:rgba(255,255,255,.07)}
+</style>
 </body>
 </html>

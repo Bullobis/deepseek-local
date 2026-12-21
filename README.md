@@ -14,6 +14,18 @@
 
 ## 截图
 
+3.27 新增 / 改动的界面：
+
+| 更新说明 3.27 | 知识库（引用阈值） | 联网搜索来源 |
+| --- | --- | --- |
+| ![update27](docs/screenshots/shot_27_update.png) | ![kb27](docs/screenshots/shot_27_kb.png) | ![sources27](docs/screenshots/shot_27_sources.png) |
+
+| 知识库片段查看 | API 接入（搜索接口） | 个性化（自动标题开关） |
+| --- | --- | --- |
+| ![kbview27](docs/screenshots/shot_27_kbview.png) | ![api27](docs/screenshots/shot_27_api.png) | ![personalize27](docs/screenshots/shot_27_personalize.png) |
+
+3.26 及更早：
+
 | 朗读音色 | 检查更新 | 对话附件 |
 | --- | --- | --- |
 | ![voice](docs/screenshots/shot_26_voice.png) | ![update](docs/screenshots/shot_26_update.png) | ![attach](docs/screenshots/shot_26_attach.png) |
@@ -37,6 +49,8 @@
 
 ### 本地推理
 - 内置模型市场（从 `hf-mirror.com` / `huggingface.co` 下载，下载完校验 `Content-Length` 与 GGUF 魔数，落盘后校验长度）。
+- **断点续传**：下载中的文件保存为 `<文件名>.part`，中断（断网 / 超时 / 切换来源）后不再删除，下次点「下载」带 `Range: bytes=<已下字节>-` 续传（206 追加；服务器忽略 Range 返回 200 时自动从头写；416 时重置 `.part` 重试）。同一来源最多尝试 3 次，再换镜像源继续同一个 `.part`。
+- **空间预检**：拿到远端文件大小后先用 `StatFs` 检查剩余空间（要求 ≥ 文件大小 + 48 MB 余量），不够直接提示「存储空间不足：需要 X，剩余 Y」，不会下一半才失败；「从手机导入 GGUF」同样按 `OpenableColumns.SIZE` 预检。
 - 下载与加载拆分为独立按钮：`下载` / `加载` / `重新下载` / `删除`，损坏文件标红。
 - 模型目录固定在 `getExternalFilesDir("models")`，重启后不会重复下载；`onCreate` 会把旧目录的 `.gguf` 收拢过来，并清理残留的孤儿 `llama-server` 进程。
 - 上下文 1024 / 2048 / 4096（默认）/ 8192 可调；最大输出 16–8192（默认 2048），启动时自动保证 `ctx ≥ max + 1024`。
@@ -56,26 +70,45 @@
 | nomic-embed-text-v1.5 | ~80 MB | 嵌入模型（768 维） |
 
 ### 知识库
-- 支持 `.txt / .md / .csv / .json`，本机分片后向量化，检索时取 top-3 注入对话。
+- 支持 `.txt / .md / .csv / .json`，本机分片后向量化，检索时取 top-3 注入对话（拼在用户消息末尾的「【知识库资料】」段）。
 - 三种嵌入方式：内置二元组哈希词向量（全程离线）/ API 嵌入 / 本地 GGUF 嵌入（`llama-server --embeddings` 另起独立端口）。
-- 文档列表、清空、大小统计。
+- **引用阈值可调**：知识库页滑块 0.01–0.60（默认 0.05），低于阈值的片段不引用；状态行实时显示 `文档数 · 片段数（上限 600）· 嵌入方式 · 阈值`。
+- **片段查看**：点文档条目弹出该文档的全部入库片段（按入库顺序），可以核对分片是否合理；右上角 × 仍为删除。
+- 片段上限 600：超出时截断并同步扣减各文档的片段计数，同时 toast 提示（不会再出现「段数对不上」）。
+
+### 存储与备份
+- 会话存 `localStorage`（`dsLocalSessions.v1`，最多 60 条）。单条回答的 html 超过 24 KB 不再落盘（只存纯文本，重开时转义后重新渲染）。
+- **配额不足不再静默丢数据**：`STORE.save()` 捕获 `QuotaExceededError` → 先去掉超长 html 重试 → 仍不够则从最旧的会话开始移除直到能存下（至少保留 3 条），并 toast 提示。
+- **导出 / 导入备份**：导出内容包含会话（纯文本）、知识库、设置、思考、置顶、标题、分享、统计、资料；原生 `Bridge.saveText` 写到 `下载/DeepSeekLocal/deepseek-local-backup-<时间>.json`（API 29+ 走 MediaStore；API 28 无权限时落到应用专属下载目录）；「从备份文件导入」按会话 id 去重合并、覆盖知识库/设置后自动刷新，兼容 3.26 及以前只含会话数组的旧导出。
 
 ### API 接入
 - 对话接口：Base URL / API Key / 模型（默认 `https://api.deepseek.com` + `deepseek-chat`）。
 - 嵌入接口：独立 Base / Key / 模型，可一键测试。
+- **搜索接口（可选）**：填自建 SearXNG 等地址，用 `{q}` 表示关键词；返回 RSS、DuckDuckGo HTML 或 JSON（`results` / `items` / `data` 数组，每项含 `title`、`url`、`content` 或 `link`、`snippet`）都能解析；解析失败自动回退内置 Bing RSS → DuckDuckGo。
 - 请求由原生 `Bridge.postJson` 经系统 HTTP 发出，绕开 WebView 跨域；Key 只存本机 `localStorage`。
 
 ### 语音
 - 系统音色列表（读取手机 TTS 引擎）+ 试听。
 - 本地神经音色 aishell3：174 个说话人，点「初始化」解包 30 MB 模型，点整行选中为朗读音色，点「试听」先听；第一次启动后自动预热。
+- **`ttsInit` 异步化**：首次初始化在后台线程解包 30 MB 模型并加载 onnx，JS 桥立即返回 `loading`（按钮显示「加载中…」），完成后原生发 `{"type":"tts","diag":…}` 事件（页面转成 `dstts` 事件）再刷新 174 条音色列表；加载中点了某个音色/试听会记下来，就绪后自动用该音色试听。加载完成前点朗读会用系统 TTS 兜底，不会再卡住界面。
 - 消息朗读按钮二次点击会同时停掉本地语音与系统 TTS；朗读速度 0.5×–2.0× 同时作用于本地与系统。
 - 自动朗读默认关闭（与顶栏静音按钮一致，状态持久化）。
 - 语音输入：原生 `SpeechRecognizer` → 识别结果直接填入输入框并发送。
 
 ### 联网 / 附件
-- 智能搜索：开启后提问先经原生 GET 请求 Bing RSS（失败退避后用 DuckDuckGo HTML 兜底），6 秒超时、失败后 60 秒内不重试；结果以 `[1][2]` 编号注入 prompt。
+- 智能搜索：开启后提问先经原生 GET 请求（自定义搜索接口 → Bing RSS → DuckDuckGo HTML），6 秒超时、全部失败后 60 秒内不重试；结果以 `[1][2]` 编号注入 prompt，回答结束后在消息下方渲染「本次联网搜索来源」列表（`[1] 标题`，点击由系统浏览器打开）。
 - 附件：`＋ → 文件` 选择文本文件会在输入区显示附件 chip，发送时把文件内容（最长 12000 字）拼进 user 消息；选到 `.gguf` 则导入为模型；选到图片等同相册选图。
-- 选图后若当前模型不是视觉模型会提示切换。
+- 选图后若当前模型不是视觉模型会提示，并且**这张图片不会随消息发送**（避免把 `image_url` 发给没有视觉塔的引擎），切到 SmolVLM-500M 后可正常识图。
+
+### 其它（3.27）
+- 流式输出节流：`paint()` 最多每 100 ms 重排一次（原来每个 SSE chunk 都整段 `mdToHtml` + `innerHTML` 重写）。
+- 上下文按字符预算裁剪：发送前估算 `ctx - 预留输出 - 系统提示` 还能放多少字（中文按 1 字 ≈ 1 token、混合文本取 0.8 折算），从最新往旧保留；当前提问超长时保留头 65% + 尾 25%，中间标注已截断。替换原来固定 `slice(-14)` 的条数裁剪。
+- 自动生成标题改为可在 设置 → 个性化 开关（`dsSettings.autoTitle`，默认开），8 秒 `AbortController` 超时，同一时间只跑一个；仍只在会话未命名时触发。
+- 外部链接（回答里的 Markdown 链接、来源条目）由 `shouldOverrideUrlLoading` 交给系统浏览器打开，不再把 WebView 本身导航走（之前点开链接会直接离开 App 界面）。
+- WebView 关闭 `setAllowFileAccess(false)` / `setAllowContentAccess(false)`（页面经 `shouldInterceptRequest` 从 assets 读取，不需要本地文件访问）。
+- 修复设置页里弹窗被遮挡：`.set` 的 `z-index` 是 90，而确认弹窗 `.askbox` 只有 60、`.toast` 只有 80 —— 以前在设置里点「清空知识库 / 退出登录 / 导入备份」弹出的确认框在真机上看不见，现在分别为 96 / 99。
+- 修复 3 处 `window.NATIVE` 误用（NATIVE 是顶层 `const`，不是 `window` 属性）：导出备份、系统音色试听之前一直静默走了浏览器分支，在 App 里无效。
+- 语言列表：只有简体中文界面包，其余语言明确标注「界面未支持」，不再假装可切换。
 
 ### 系统提示词
 每次请求实时生成：
@@ -96,7 +129,8 @@
 │    ├─ 单文件前端：UI / 会话 / 知识库 / API / 设置 / TTS 前端桥接               │
 │    ├─ window.NativeLM  ← @JavascriptInterface  Bridge（MainActivity 内部类）    │
 │    │     status/models/start/startEx/stop/remove/download/pick/pickImage/       │
-│    │     capturePhoto/listen/share/copy/postJson/httpGet/appVer/tts*/embed*…    │
+│    │     capturePhoto/listen/share/copy/saveText/postJson/httpGet/appVer/     │
+│    │     tts*/embed*…                                                           │
 │    └─ window.__nativeEvent / window.__dsHttp  ← evaluateJavascript 回调         │
 │                                                                                │
 │  MainActivity                                                                  │
@@ -126,7 +160,14 @@
 │   │   ├── TtsEngine.java
 │   │   └── FileProviderLite.java
 │   └── res/                # 图标与 file_paths
-├── tools/build.sh          # 一条命令出签名 APK 的脚本（说明见 docs/BUILD.md）
+├── tools/
+│   ├── build.sh            # 一条命令出签名 APK 的脚本（说明见 docs/BUILD.md）
+│   ├── check-js.py         # 抽出页面里每段 <script> 跑 node --check
+│   └── static-check.py     # 3.27 关键改动静态自检（CI 用）
+├── tests/
+│   ├── smoke_3.27.js       # Playwright 冒烟（mock NativeLM，覆盖本轮全部改动）
+│   └── make_screenshots_3.27.js
+├── .github/workflows/ci.yml
 ├── docs/
 │   ├── BUILD.md            # 工具链与依赖文件清单、编译步骤
 │   └── screenshots/
@@ -138,7 +179,7 @@
 
 ## 快速开始
 
-1. 到 [Releases](../../releases) 下载最新 `DeepSeek-local-3.26.apk`（arm64-v8a，Android 9+，约 58 MB）。
+1. 到 [Releases](../../releases) 下载最新 `DeepSeek-local-3.27.apk`（arm64-v8a，Android 9+，约 58 MB）。
 2. 安装后打开，点右上角 `＋` → 本地模型面板 → 选择模型点「下载」（默认走 hf-mirror）。
 3. 下载完点行内「加载」，等状态变成「引擎就绪」就可以对话了。
 4. 朗读音色：设置 → 朗读音色 → 「初始化」→ 选一个音色；或直接选系统音色。
@@ -162,7 +203,7 @@ cp web/index.html build/proj/assets/www/index.html
 python3 web/patch.py build/proj/assets/www/index.html
 
 # 4) aapt2 / zipalign / apksigner 打包签名（tools/build.sh 全套）
-./tools/build.sh 46 3.26
+./tools/build.sh 47 3.27
 ```
 
 ---
@@ -171,6 +212,7 @@ python3 web/patch.py build/proj/assets/www/index.html
 
 | 版本 | 内容 |
 | --- | --- |
+| 3.27 | 优化：下载断点续传 + 空间预检；`ttsInit` 异步不卡界面；会话存储配额自动瘦身并提示；流式渲染 100ms 节流；上下文按字符预算裁剪；知识库引用阈值/片段查看/上限计数修正；自定义搜索接口 + 可点击来源；导出完整备份（可写「下载/DeepSeekLocal」）与导入恢复；自动标题开关；外链走系统浏览器；WebView 关本地文件访问；修复设置页内弹窗/toast 被遮挡、3 处 `window.NATIVE` 误用 |
 | 3.26 | 全面排查：朗读按钮可真正停止本地语音；本地朗读遵循语速；修复相册选图请求码冲突；文本文件成为对话附件；置顶 / 重命名 / 对话信息 / 分享 / 退出登录全部可用；联网搜索；版本号动态读取 |
 | 3.25 | 默认最大输出 512 → 2048，上限 8192；上下文默认 4096 并保证 `ctx ≥ max + 1024` |
 | 3.22–3.24 | 下载与加载拆分为独立按钮；修复补丁脚本写入丢失 |
@@ -183,11 +225,13 @@ python3 web/patch.py build/proj/assets/www/index.html
 
 ## 已知限制
 
-- 仅提供 arm64-v8a 的原生库与 `llama-server`；x86 设备/模拟器只能看到浏览器模式。
+- 仅提供 arm64-v8a 的原生库与 `llama-server`；x86 设备/模拟器只能看到浏览器模式（3.27 没有加 x86_64：需要再交叉编译一份 `llama-server` 并打进 4 个 x86_64 的 `.so`，APK 会再大 ~20 MB，且本机没有模拟器可验证，未做）。
+- APK 58 MB 里约 32 MB 是内置的 aishell3 模型；没有改成「首次启动按需下载」，因为官方发布的是 `.tar.bz2`，Android 标准库没有 bz2/tar 解包，需要额外引入解压库或自建分发地址，暂未做。
 - 手机内存决定能跑多大的模型：0.5B 级一般 10 tok/s 上下，1B 级更慢且需要 4 GB 以上可用内存。
-- 联网搜索依赖 Bing RSS / DuckDuckGo HTML 的公开页面结构，接口变动可能失效。
+- 联网搜索依赖 Bing RSS / DuckDuckGo HTML 的公开页面结构，接口变动可能失效（可在 设置 → API 接入 里改用自己的搜索接口）。
+- 知识库片段上限 600、会话最多 60 条，受 `localStorage`（约 5 MB）限制，超出会按上文策略裁剪/移除并提示。
 - 系统 TTS 音色的名称与数量完全取决于手机装了什么引擎。
-- 非视觉模型发图片只会在提示里标注「［图片］」，不会被理解。
+- 非视觉模型选图时只提示，不会把图片发给模型；只有 SmolVLM-500M 这类带视觉塔的模型能识图。
 
 ---
 

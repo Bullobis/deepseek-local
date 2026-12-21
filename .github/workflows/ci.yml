@@ -1,0 +1,53 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 静态自检（3.27 关键改动是否都在）
+        run: python3 tools/static-check.py
+
+      - name: 补丁脚本锚点断言 + 逐段 JS 语法检查
+        run: |
+          python3 web/patch.py web/index.html /tmp/patched.html
+          python3 tools/check-js.py /tmp/patched.html
+
+      - name: Shell 语法
+        run: bash -n tools/build.sh
+
+      # 说明：完整 APK 构建需要 Android SDK(34) / JDK 17 / sherpa-onnx jni 库 / aishell3 模型等
+      # 较大的外部文件（见 docs/BUILD.md），CI 里不重复打包，只做静态与语法层校验。
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: 安装 Playwright Chromium
+        run: |
+          npm i -D playwright@1.47.2
+          npx playwright install --with-deps chromium
+      - name: 冒烟测试（mock NativeLM）
+        run: |
+          python3 web/patch.py web/index.html /tmp/patched.html
+          cp -r web/assets /tmp/assets
+          (cd /tmp && python3 -m http.server 8831 >/dev/null 2>&1 &) ; sleep 1
+          PLAYWRIGHT_PATH=./node_modules/playwright BASE_URL=http://127.0.0.1:8831/patched.html node tests/smoke_3.27.js

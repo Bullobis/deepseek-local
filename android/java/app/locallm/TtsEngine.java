@@ -29,6 +29,10 @@ public class TtsEngine {
     private static long lastMs = 0;
     private static String step = "start";
     private static AudioTrack track;
+    /** 无锁判断是否已就绪：避免 UI 线程/JS 桥线程去等 init 的 synchronized 锁 */
+    private static volatile boolean inited = false;
+
+    static boolean isReady() { return inited; }
 
     static synchronized String diag() {
         return "{\"state\":\"" + state + "\",\"msg\":\"" + message.replace("\"", "'") + "\",\"rate\":" + sampleRate
@@ -79,7 +83,7 @@ public class TtsEngine {
     }
 
     static synchronized String init(Context ctx) {
-        if (tts != null) { state = "ready"; message = "已就绪"; return diag(); }
+        if (tts != null) { state = "ready"; message = "已就绪"; inited = true; return diag(); }
         try {
             state = "loading"; step = "unpack";
             File dir = ensureAssets(ctx);
@@ -100,9 +104,9 @@ public class TtsEngine {
             step = "construct"; tts = new OfflineTts(cfg);
             step = "readInfo"; sampleRate = tts.getSampleRate();
             numSpeakers = tts.getNumSpeakers();
-            state = "ready"; message = "已就绪";
+            state = "ready"; message = "已就绪"; inited = true;
         } catch (Throwable t) {
-            state = "error"; message = String.valueOf(t);
+            state = "error"; message = String.valueOf(t); inited = false;
             Log.e(TAG, "init failed", t);
         }
         return diag();

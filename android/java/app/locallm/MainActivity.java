@@ -103,8 +103,10 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setAllowFileAccess(true);
-        s.setAllowContentAccess(true);
+        // 页面全部经 shouldInterceptRequest 从 assets 读取（https://appassets.androidplatform.net），
+        // 不需要也不应该开放任意本地文件 / content:// 访问。
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
         s.setSupportZoom(false);
@@ -136,9 +138,15 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebViewClient(new WebViewClient() {
+            // 3.27：外链（回答里的来源链接、Markdown 链接）交给系统浏览器打开，别把整个 WebView 导航走
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, String url) {
-                return false;
+                return openExternal(url);
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                return openExternal(req.getUrl() == null ? "" : req.getUrl().toString());
             }
 
             @Override
@@ -155,6 +163,26 @@ public class MainActivity extends Activity {
 
         web.addJavascriptInterface(new Bridge(), "NativeLM");
         web.loadUrl("https://" + HOST + "/index.html");
+    }
+
+    /** 站内（虚拟 https 域名）交给 WebView 自己处理；http/https 外链走系统浏览器；其余 scheme 一律拦下 */
+    boolean openExternal(String url) {
+        try {
+            if (url == null) return true;
+            Uri u = Uri.parse(url);
+            if (u != null && HOST.equals(u.getHost())) return false;
+            String scheme = u == null ? "" : String.valueOf(u.getScheme());
+            if ("http".equals(scheme) || "https".equals(scheme)) {
+                Intent i = new Intent(Intent.ACTION_VIEW, u);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return true;
+            }
+            if ("about".equals(scheme) || "data".equals(scheme) || "blob".equals(scheme)) return false;
+        } catch (Throwable t) {
+            toast("无法打开链接：" + t.getMessage());
+        }
+        return true;
     }
 
     private WebResourceResponse assetResponse(String path) {
@@ -858,12 +886,48 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean remove(String file) {
             File f = findModel(file);
-            if (serverModel.equals(file)) stopServer();
+            if (ServerModelIs(file)) stopServer();
+            try { File part = new File(modelDir, file + ".part"); if (part.exists()) part.delete(); } catch (Throwable ignored) {}
             return f.exists() && f.delete();
         }
-        // ---- 桥接补全：TTS / 嵌入（原先误写在 MainActivity 里，未暴露给 JS）----
+        boolean ServerModelIs(String f) { return serverModel.equals(f); }
+        // ---- 桥接补全：TTS / 嵌入 / 导出（原先误写在 MainActivity 里，未暴露给 JS）----
+        // ttsInit 异步化：首次要解包 30MB 模型并加载 onnx，若在 JS 桥线程里同步等待会卡住界面。
+        // 现在立即返回 loading，后台线程加载完成后用事件 {"type":"tts","diag":"..."} 通知页面。
+        private volatile boolean ttsIniting = false;
+        private final Object ttsLock = new Object();
+
         @JavascriptInterface
-        public String ttsInit() { return TtsEngine.init(MainActivity.this); }
+        public String ttsInit() {
+            if (TtsEngine.isReady()) return TtsEngine.diag();
+            synchronized (ttsLock) {
+                if (!ttsIniting) {
+                    ttsIniting = true;
+                    new Thread(new Runnable() {
+                        public void run() {
+                            String r;
+                            try { r = TtsEngine.init(MainActivity.this); }
+                            catch (Throwable t) {
+                                r = "{\"state\":\"error\",\"step\":\"init\",\"msg\":" + JSONObject.quote(String.valueOf(t.getMessage())) + "}";
+                            }
+                            ttsIniting = false;
+                            emit("{\"type\":\"tts\",\"diag\":" + JSONObject.quote(r) + "}");
+                        }
+                    }, "tts-init").start();
+                }
+            }
+            return "{\"state\":\"loading\",\"step\":\"start\",\"msg\":\"模型在后台加载…\",\"speakers\":174}";
+        }
+
+        /** 导出文本到「下载/DeepSeekLocal/」，成功后发 {"type":"save",...} 事件 */
+        @JavascriptInterface
+        public void saveText(final String name, final String text) {
+            new Thread(new Runnable() {
+                public void run() {
+                    saveTextFile(name, text);
+                }
+            }, "save-text").start();
+        }
 
         @JavascriptInterface
         public String ttsSpeak(String text, int sid, float speed) { return TtsEngine.speak(MainActivity.this, text, sid, speed); }
@@ -1076,10 +1140,20 @@ public class MainActivity extends Activity {
         File out = new File(modelDir, name);
         InputStream is = getContentResolver().openInputStream(uri);
         if (is == null) throw new IOException("无法读取所选文件");
+        // 空间预检：知道所选文件大小时，先确认剩余空间够放「文件 + 48MB 余量」
+        long want = -1;
+        try {
+            android.database.Cursor c = getContentResolver().query(uri, new String[]{ android.provider.OpenableColumns.SIZE }, null, null, null);
+            if (c != null) { if (c.moveToFirst()) want = c.getLong(0); c.close(); }
+        } catch (Throwable ignored) {}
+        long avail0 = freeBytes(modelDir);
+        if (want > 0 && avail0 >= 0 && avail0 < want + 48L * 1024 * 1024) {
+            throw new IOException("存储空间不足：需要 " + fmtMb(want + 48L * 1024 * 1024) + "，剩余 " + fmtMb(avail0));
+        }
         File tmp = new File(modelDir, name + ".part");
         OutputStream os = new FileOutputStream(tmp);
         byte[] buf = new byte[256 * 1024];
-        long total = -1;
+        long total = want;
         int n;
         long done = 0;
         long last = 0;
@@ -1088,20 +1162,46 @@ public class MainActivity extends Activity {
             done += n;
             if (done - last > 8L * 1024 * 1024) {
                 last = done;
-                emit("{\"type\":\"download\",\"file\":" + JSONObject.quote(name) + ",\"bytes\":" + done + ",\"total\":" + total + "}");
+                emit("{\"type\":\"download\",\"file\":" + JSONObject.quote(name) + ",\"bytes\":" + done + ",\"total\":" + total + ",\"pct\":" + (total > 0 ? (int)(done * 100 / total) : -1) + "}");
             }
         }
+        os.flush();
         os.close();
         is.close();
         if (out.exists()) out.delete();
-        tmp.renameTo(out);
+        if (!tmp.renameTo(out)) throw new IOException("无法保存文件");
+        if (out.length() != done) throw new IOException("保存不完整：" + out.length() + "/" + done);
         if (!ggufOk(out)) { out.delete(); throw new IOException("不是有效的 GGUF 文件"); }
         emit("{\"type\":\"models\"}");
         emit("{\"type\":\"import\",\"ok\":true,\"file\":" + JSONObject.quote(name) + "}");
     }
 
-    /* ---------------- 模型下载 ---------------- */
+    /* ---------------- 模型下载：断点续传 + 空间预检 ---------------- */
 
+    static long freeBytes(File dir) {
+        try { return new android.os.StatFs(dir.getAbsolutePath()).getAvailableBytes(); } catch (Throwable t) { return -1; }
+    }
+
+    static String fmtMb(long b) {
+        if (b >= 1073741824L) return String.format(Locale.US, "%.2f GB", b / 1073741824.0);
+        return Math.max(1, Math.round(b / 1048576.0)) + " MB";
+    }
+
+    /** 解析 Content-Range: bytes 100-999/1000 里的总长度，解析失败返回 -1 */
+    static long parseCrTotal(String cr) {
+        if (cr == null) return -1;
+        int i = cr.lastIndexOf('/');
+        if (i < 0) return -1;
+        try { return Long.parseLong(cr.substring(i + 1).trim()); } catch (Throwable t) { return -1; }
+    }
+
+    /**
+     * 下载模型：
+     *  - .part 不再一出错就删：有进度时带 Range 续传（206 追加；服务器忽略 Range 返回 200 时从头写）
+     *  - 每个来源最多 3 次尝试，期间保留进度；切换来源也继续用同一个 .part
+     *  - 拿到总大小后先检查剩余空间，不够直接报错，不白下
+     *  - 完成后校验长度 + GGUF 魔数
+     */
     void downloadModel(final String repo, final String file) {
         new Thread(new Runnable() {
             public void run() {
@@ -1109,54 +1209,109 @@ public class MainActivity extends Activity {
                 File tmp = new File(modelDir, file + ".part");
                 File out = new File(modelDir, file);
                 String lastErr = "";
+                long total = -1;
+                long avail0 = freeBytes(modelDir);
+                if (avail0 >= 0 && avail0 < 32L * 1024 * 1024) {
+                    emit("{\"type\":\"download\",\"file\":" + JSONObject.quote(file)
+                            + ",\"error\":" + JSONObject.quote("存储空间不足：剩余 " + fmtMb(avail0) + "，至少要留 32 MB 余量") + "}");
+                    return;
+                }
                 for (String host : hosts) {
-                    HttpURLConnection c = null;
-                    try {
-                        URL url = new URL(host + "/" + repo + "/resolve/main/" + file);
-                        c = (HttpURLConnection) url.openConnection();
-                        c.setConnectTimeout(20000);
-                        c.setReadTimeout(60000);
-                        c.setInstanceFollowRedirects(true);
-                        c.setRequestProperty("User-Agent", "LocalLM/1.0");
-                        int code = c.getResponseCode();
-                        if (code / 100 != 2) throw new IOException("HTTP " + code);
-                        long total = c.getContentLength();
-                        InputStream is = c.getInputStream();
-                        OutputStream os = new FileOutputStream(tmp);
-                        byte[] buf = new byte[256 * 1024];
-                        long done = 0, last = 0;
-                        int n;
-                        while ((n = is.read(buf)) > 0) {
-                            os.write(buf, 0, n);
-                            done += n;
-                            if (done - last > 2L * 1024 * 1024) {
-                                last = done;
-                                int pct = total > 0 ? (int) (done * 100 / total) : -1;
-                                emit("{\"type\":\"download\",\"file\":" + JSONObject.quote(file)
-                                        + ",\"bytes\":" + done + ",\"total\":" + total + ",\"pct\":" + pct + "}");
+                    for (int attempt = 0; attempt < 3; attempt++) {
+                        HttpURLConnection c = null;
+                        try {
+                            long have = tmp.exists() ? tmp.length() : 0;
+                            if (total > 0 && have > total) { tmp.delete(); have = 0; }
+                            URL url = new URL(host + "/" + repo + "/resolve/main/" + file);
+                            c = (HttpURLConnection) url.openConnection();
+                            c.setConnectTimeout(20000);
+                            c.setReadTimeout(30000);
+                            c.setInstanceFollowRedirects(true);
+                            c.setRequestProperty("User-Agent", "LocalLM/1.0");
+                            c.setRequestProperty("Accept-Encoding", "identity");
+                            if (have > 0) c.setRequestProperty("Range", "bytes=" + have + "-");
+                            int code = c.getResponseCode();
+                            boolean append = false;
+                            long start = 0;
+                            if (code == 206) {
+                                long t = parseCrTotal(c.getHeaderField("Content-Range"));
+                                if (t > 0) total = t;
+                                append = true; start = have;
+                            } else if (code == 200) {
+                                long cl = c.getContentLength();
+                                if (cl > 0) total = cl;
+                                append = false; start = 0; have = 0;
+                                if (tmp.exists()) tmp.delete();
+                            } else if (code == 416) {
+                                // 续传位置不合法（通常是 .part 与远端不一致）：删掉 .part 重来一次
+                                tmp.delete();
+                                throw new IOException("HTTP 416，已重置续传临时文件");
+                            } else {
+                                throw new IOException("HTTP " + code);
                             }
+                            long need = total > 0 ? (total - start) : 0;
+                            long av = freeBytes(modelDir);
+                            if (need > 0 && av >= 0 && av < need + 48L * 1024 * 1024) {
+                                emit("{\"type\":\"download\",\"file\":" + JSONObject.quote(file)
+                                        + ",\"error\":" + JSONObject.quote("存储空间不足：需要 " + fmtMb(need + 48L * 1024 * 1024) + "，剩余 " + fmtMb(av)) + "}");
+                                return;
+                            }
+                            InputStream is = c.getInputStream();
+                            OutputStream os = new FileOutputStream(tmp, append);
+                            if (append && start > 0) {
+                                emit("{\"type\":\"download\",\"file\":" + JSONObject.quote(file)
+                                        + ",\"resume\":true,\"bytes\":" + start + ",\"total\":" + total
+                                        + ",\"pct\":" + (total > 0 ? (int) (start * 100 / total) : -1) + "}");
+                            }
+                            byte[] buf = new byte[256 * 1024];
+                            long done = start, last = start;
+                            int n;
+                            while ((n = is.read(buf)) > 0) {
+                                os.write(buf, 0, n);
+                                done += n;
+                                if (done - last > 2L * 1024 * 1024) {
+                                    last = done;
+                                    int pct = total > 0 ? (int) (done * 100 / total) : -1;
+                                    emit("{\"type\":\"download\",\"file\":" + JSONObject.quote(file)
+                                            + ",\"bytes\":" + done + ",\"total\":" + total + ",\"pct\":" + pct + "}");
+                                }
+                            }
+                            os.flush();
+                            os.close();
+                            is.close();
+                            if (total > 0 && done < total) throw new IOException("连接中断（" + fmtMb(done) + " / " + fmtMb(total) + "），已保留进度，下次点击下载继续");
+                            if (out.exists()) out.delete();
+                            if (!tmp.renameTo(out)) throw new IOException("无法保存文件");
+                            if (out.length() != done || !ggufOk(out)) { out.delete(); throw new IOException("文件校验失败（不是有效 GGUF 或已截断）"); }
+                            emit("{\"type\":\"models\"}");
+                            emit("{\"type\":\"download\",\"file\":" + JSONObject.quote(file)
+                                    + ",\"done\":true,\"bytes\":" + done + ",\"total\":" + done + ",\"pct\":100}");
+                            return;
+                        } catch (Exception e) {
+                            lastErr = String.valueOf(e.getMessage());
+                            if (lastErr != null && lastErr.contains("存储空间不足")) {
+                                emit("{\"type\":\"download\",\"file\":" + JSONObject.quote(file)
+                                        + ",\"error\":" + JSONObject.quote(lastErr) + "}");
+                                return;
+                            }
+                            boolean keep = tmp.exists() && tmp.length() > 0;
+                            if (!keep) {
+                                try { if (tmp.exists()) tmp.delete(); } catch (Throwable ignored) {}
+                                break; // 一点进度都没有：换下一个来源
+                            }
+                            // 有进度：保留 .part，稍等后同源续传
+                            try { Thread.sleep(600); } catch (InterruptedException ignored) {}
+                        } finally {
+                            if (c != null) c.disconnect();
                         }
-                        os.close();
-                        is.close();
-                        if (total > 0 && done < total) throw new IOException("下载不完整（" + done + "/" + total + "）");
-                        if (out.exists()) out.delete();
-                        if (!tmp.renameTo(out)) throw new IOException("无法保存文件");
-                        if (!ggufOk(out)) { out.delete(); throw new IOException("文件校验失败（不是有效 GGUF 或已截断）"); }
-                        emit("{\"type\":\"models\"}");
-                        emit("{\"type\":\"download\",\"file\":" + JSONObject.quote(file)
-                                + ",\"done\":true,\"bytes\":" + done + ",\"total\":" + done + ",\"pct\":100}");
-                        return;
-                    } catch (Exception e) {
-                        lastErr = String.valueOf(e.getMessage());
-                        try { if (tmp.exists()) tmp.delete(); } catch (Throwable ignored) {}
-                    } finally {
-                        if (c != null) c.disconnect();
                     }
                 }
+                long kept = tmp.exists() ? tmp.length() : 0;
                 emit("{\"type\":\"download\",\"file\":" + JSONObject.quote(file)
-                        + ",\"error\":" + JSONObject.quote(lastErr) + "}");
+                        + ",\"error\":" + JSONObject.quote(lastErr) + ",\"bytes\":" + kept + ",\"total\":" + total
+                        + ",\"pct\":" + (total > 0 ? (int) (kept * 100 / total) : -1) + ",\"kept\":" + (kept > 0));
             }
-        }).start();
+        }, "dl-" + file).start();
     }
 
     /* ---------------- 引擎进程 ---------------- */
@@ -1285,23 +1440,48 @@ public class MainActivity extends Activity {
     volatile boolean embedReady = false;
     String embedModel = "";
 
-    @JavascriptInterface
-    public String ttsCloneInit() { return TtsEngine.initClone(MainActivity.this); }
+    // 注：这里原先还重复放了一份 @JavascriptInterface 的 tts* 方法（与 Bridge 同名同实现，但 Activity 并未注册给 WebView，
+    // 属于无效代码且干扰阅读），3.27 已清理；真正暴露给页面的是内部类 Bridge 里的那一份。
 
-    @JavascriptInterface
-    public String ttsCloneSpeak(String text, String ref, String refText, int steps) {
-        return TtsEngine.cloneSpeak(MainActivity.this, text, ref, refText, steps);
-    }
-
-    @JavascriptInterface
-    public String ttsCloneDiag() { return TtsEngine.zDiag(); }
-
-    @JavascriptInterface
-    public String ttsSaveRef(String base64) {
+    /** 导出文本：API 29+ 写 MediaStore「下载/DeepSeekLocal/」，API 28 写公共下载目录（无权限则落应用专属下载目录） */
+    void saveTextFile(String name, String text) {
+        String safe = (name == null || name.length() == 0) ? "deepseek-local-export.json"
+                : name.replaceAll("[/\\\\:*?\"<>|\\s]", "_");
         try {
-            byte[] d = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
-            return TtsEngine.saveRef(MainActivity.this, d);
-        } catch (Throwable t) { return ""; }
+            byte[] data = (text == null ? "" : text).getBytes("UTF-8");
+            String where;
+            if (Build.VERSION.SDK_INT >= 29) {
+                android.content.ContentValues v = new android.content.ContentValues();
+                v.put(MediaStore.MediaColumns.DISPLAY_NAME, safe);
+                v.put(MediaStore.MediaColumns.MIME_TYPE, safe.endsWith(".json") ? "application/json" : "text/plain");
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/DeepSeekLocal");
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) throw new IOException("无法在下载目录创建文件");
+                OutputStream os = getContentResolver().openOutputStream(uri);
+                if (os == null) throw new IOException("无法写入下载目录");
+                os.write(data);
+                os.flush();
+                os.close();
+                where = "下载/DeepSeekLocal/" + safe;
+            } else {
+                File dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+                if (!(dir.exists() && dir.canWrite())) {
+                    dir = getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS);
+                    if (dir == null) dir = new File(getFilesDir(), "export");
+                }
+                if (!dir.exists()) dir.mkdirs();
+                File f = new File(dir, safe);
+                FileOutputStream os = new FileOutputStream(f);
+                os.write(data);
+                os.flush();
+                os.close();
+                where = f.getAbsolutePath();
+            }
+            emit("{\"type\":\"save\",\"ok\":true,\"name\":" + JSONObject.quote(safe)
+                    + ",\"where\":" + JSONObject.quote(where) + ",\"bytes\":" + data.length + "}");
+        } catch (Throwable t) {
+            emit("{\"type\":\"save\",\"ok\":false,\"error\":" + JSONObject.quote(String.valueOf(t.getMessage())) + "}");
+        }
     }
 
     // ===== aishell3 本地神经 TTS =====
@@ -1319,18 +1499,6 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
             return o.toString();
         }
-
-    @JavascriptInterface
-    public String ttsInit() { return TtsEngine.init(MainActivity.this); }
-
-    @JavascriptInterface
-    public String ttsSpeak(String text, int sid, float speed) { return TtsEngine.speak(MainActivity.this, text, sid, speed); }
-
-    @JavascriptInterface
-    public String ttsDiag() { return TtsEngine.diag(); }
-
-    @JavascriptInterface
-    public void ttsStop() { TtsEngine.stopPlay(); }
 
     @JavascriptInterface
     public void startEmbed(final String file, final int ctx) {
