@@ -1659,6 +1659,7 @@ $('#fileDel').addEventListener('click', clearFile);
 $('#sendBtn').addEventListener('click', () => {
   if(state.streaming){
     stopRequested = true;
+    window.__dsStop = true;          // 3.29：深度搜索（规划/搜索/阅读）阶段也能立刻中止
     if(LM.ctrl){ try{ LM.ctrl.abort(); }catch(e){} }
     return;
   }
@@ -2416,6 +2417,7 @@ async function streamLocal(q){
     if(finished || !dirty) return;
     dirty = false;
     lastPaint = performance.now();
+    window.__dsLiveText = text;      // 3.29：通话页用它显示「正在回答」的实时字幕
     answer.innerHTML = mdToHtml(text);
     answer.appendChild(caret);
     if(thinkBody) thinkBody.textContent = think;
@@ -2564,6 +2566,7 @@ async function streamLocal(q){
   saveTurn(msg, q);
   maybeRead(msg);
   lmSyncEntry();
+  window.__dsLiveText = null;
   try{ window.dispatchEvent(new CustomEvent('ds-answer-done', { detail: { msg: msg, q: q, text: text, think: think || '' } })); }catch(e){}
 }
 
@@ -3129,7 +3132,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
 
         <div class="set__grp">关于</div>
         <div class="set__card">
-          <button class="set__row" data-go="update"><svg class="icon"><use href="#i-info"/></svg><span class="lbl">检查更新</span><span class="val" id="valVer">3.28 (48)</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
+          <button class="set__row" data-go="update"><svg class="icon"><use href="#i-info"/></svg><span class="lbl">检查更新</span><span class="val" id="valVer">3.29 (49)</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
           <button class="set__row" data-go="terms"><svg class="icon"><use href="#i-doc"/></svg><span class="lbl">服务协议</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
         </div>
 
@@ -3342,12 +3345,12 @@ select.set__inp{appearance:none;background:transparent;border:0}
       <header class="set__hd"><button class="set__back" data-back><svg class="icon"><use href="#i-chev-right"/></svg></button>检查更新</header>
       <div class="set__body">
         <div class="set__card" style="padding:18px 16px">
-          <div style="font-size:16px;font-weight:600" id="updVer">DeepSeek(local) 3.28 (48)</div>
+          <div style="font-size:16px;font-weight:600" id="updVer">DeepSeek(local) 3.29 (49)</div>
           <div class="set__hint" style="padding:8px 0 0">本地构建，不走应用商店，也没有更新服务器。你手上的版本号就是运行中的真实版本，新版本由开发者直接发安装包给你。</div>
         </div>
         <div class="set__card" style="margin-top:14px;padding:16px">
           <div style="font-size:16px;font-weight:600;margin-bottom:8px">本版更新</div>
-          <div class="set__hint" style="line-height:1.8">3.28：复刻原版「深度搜索」——打开智能搜索后，先由模型决定搜索关键词（多条、多角度），联网拿到搜索结果后由模型挑选值得读的网页并抓取正文，再综合作答；过程以思考块样式实时展示（思考要点 +「搜索到 N 个网页」/「已浏览 M 个页面」+ 站点图标行）；回答里的 [n] 引用角标可点击直达原文，末尾附来源列表。新增「语音通话」：顶栏电话按钮进入全屏通话页（发光球 + 正在聆听 / 正在思考 / 正在回答），支持语音提问→模型作答→朗读→继续聆听的循环，麦克风可暂停/打断，可挂断，也可点「文」用文字提问；右上角设置里选择朗读音色（3 个本地 aishell3 音色 + 系统音色）、切换智能搜索。3.27：稳定性与体验优化——模型下载支持断点续传（断网后保留 .part 下次续下）并在下载/导入前检查剩余空间；ttsInit 改为后台加载，不再卡界面；会话存储配额不足时自动瘦身并提示，不再静默丢数据；流式输出节流重排；历史按字符预算裁剪上下文；知识库可看命中片段、调引用阈值、按文档删除；联网搜索支持自定义搜索接口并展示可点击的来源；导出改为完整备份（会话/知识库/设置/统计）并可保存到「下载/DeepSeekLocal」或再导入恢复；外部链接改由系统浏览器打开；关闭 WebView 的本地文件访问。3.26：全面排查修复——消息朗读按钮可真正停止本地语音；本地朗读遵循语速设置；相册选图与网页文件选择请求码冲突修复；「文件」可把 txt / md / csv / json 作为对话附件发送；置顶对话、重命名、对话信息、分享、退出登录全部可用；版本号改为读取 APK 真实版本。历史 3.21：模型目录固定，重启后不再重复下载；3.22：下载与加载拆分为独立按钮。3.16：aishell3 174 个音色按官方属性命名（性别/年龄组/口音 + 实测音高）。3.6：内置 aishell3 中文神经语音，全离线。</div>
+          <div class="set__hint" style="line-height:1.8">3.29：搜索与通话继续打磨——① 深度搜索按模型上下文自动裁剪资料量（4K 上下文不再把资料挤爆），网页正文支持 GBK/GB18030 等中文编码（App 原生层按 Content-Type / meta charset 嗅探），直连失败或需 JS 渲染的页面自动用 r.jina.ai 阅读代理兜底；搜索链路补上 Bing 结果页解析与 cn.bing 镜像，Bing/DDG 跳转链接自动还原；同一站点最多保留 2 条来源；规划 / 挑选两步模型没按 JSON 答时自动补问一次；搜索阶段点「停止」可立刻中止。② 通话页：返回键/返回手势挂断、通话期间屏幕常亮、「正在思考」时实时显示搜索进度与回答字幕、恢复聆听时自动收起文字输入条、开始通话先停掉旧的朗读。3.28：复刻原版「深度搜索」——打开智能搜索后，先由模型决定搜索关键词（多条、多角度），联网拿到搜索结果后由模型挑选值得读的网页并抓取正文，再综合作答；过程以思考块样式实时展示（思考要点 +「搜索到 N 个网页」/「已浏览 M 个页面」+ 站点图标行）；回答里的 [n] 引用角标可点击直达原文，末尾附来源列表。新增「语音通话」：顶栏电话按钮进入全屏通话页（发光球 + 正在聆听 / 正在思考 / 正在回答），支持语音提问→模型作答→朗读→继续聆听的循环，麦克风可暂停/打断，可挂断，也可点「文」用文字提问；右上角设置里选择朗读音色（3 个本地 aishell3 音色 + 系统音色）、切换智能搜索。3.27：稳定性与体验优化——模型下载支持断点续传（断网后保留 .part 下次续下）并在下载/导入前检查剩余空间；ttsInit 改为后台加载，不再卡界面；会话存储配额不足时自动瘦身并提示，不再静默丢数据；流式输出节流重排；历史按字符预算裁剪上下文；知识库可看命中片段、调引用阈值、按文档删除；联网搜索支持自定义搜索接口并展示可点击的来源；导出改为完整备份（会话/知识库/设置/统计）并可保存到「下载/DeepSeekLocal」或再导入恢复；外部链接改由系统浏览器打开；关闭 WebView 的本地文件访问。3.26：全面排查修复——消息朗读按钮可真正停止本地语音；本地朗读遵循语速设置；相册选图与网页文件选择请求码冲突修复；「文件」可把 txt / md / csv / json 作为对话附件发送；置顶对话、重命名、对话信息、分享、退出登录全部可用；版本号改为读取 APK 真实版本。历史 3.21：模型目录固定，重启后不再重复下载；3.22：下载与加载拆分为独立按钮。3.16：aishell3 174 个音色按官方属性命名（性别/年龄组/口音 + 实测音高）。3.6：内置 aishell3 中文神经语音，全离线。</div>
         </div>
       </div>
     </section>
@@ -3459,7 +3462,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
     root.classList.add('show'); root.setAttribute('aria-hidden','false');
     stack = ['main']; show('main'); applyFont(); applyTheme();
     document.getElementById('app').classList.remove('sidebar-open');
-    let __ver = '3.28 (48)';
+    let __ver = '3.29 (49)';
     try{ if(typeof NATIVE !== 'undefined' && NATIVE && NATIVE.appVer){ const v = NATIVE.appVer(); if(v) __ver = v; } }catch(e){}
     el('valVer').textContent = __ver;
     el('updVer').textContent = 'DeepSeek(local) ' + __ver;
@@ -3913,11 +3916,15 @@ select.set__inp{appearance:none;background:transparent;border:0}
   }
   function httpGet(url, headers){
     return new Promise((resolve, reject) => {
-      if(typeof NATIVE !== 'undefined' && NATIVE && NATIVE.httpGet){
+      if(typeof NATIVE !== 'undefined' && NATIVE && (NATIVE.httpGetEx || NATIVE.httpGet)){
         const id = 'g' + (++httpSeq) + '_' + Date.now();
         const timer = setTimeout(() => { delete httpWait[id]; reject(new Error('请求超时')); }, 40000);
         httpWait[id] = (status, resp) => { clearTimeout(timer); resolve({ status, text: resp || '' }); };
-        try{ NATIVE.httpGet(id, url, JSON.stringify(headers||{})); }catch(e){ clearTimeout(timer); reject(e); }
+        try{
+          // 3.29：httpGetEx 由原生层按 Content-Type / <meta charset> 解码（GBK / GB18030 / Big5 中文网页不再乱码）；旧版 App 退回 httpGet
+          if(NATIVE.httpGetEx) NATIVE.httpGetEx(id, url, JSON.stringify(headers||{}));
+          else NATIVE.httpGet(id, url, JSON.stringify(headers||{}));
+        }catch(e){ clearTimeout(timer); reject(e); }
         return;
       }
       fetch(url, { method:'GET', headers: headers || {} })
@@ -3955,16 +3962,57 @@ select.set__inp{appearance:none;background:transparent;border:0}
     }catch(e){}
     return out.filter(x => x.t || x.u);
   }
+  function dsB64Url(s){
+    try{ s = String(s).replace(/-/g, '+').replace(/_/g, '/'); while(s.length % 4) s += '='; return atob(s); }catch(e){ return ''; }
+  }
+  /* 把 Bing /ck/a 与 DuckDuckGo /l/?uddg= 的跳转链接还原成真实地址；非法协议返回空串 */
+  function dsCleanHref(href){
+    let h = String(href || '').trim();
+    if(!h) return '';
+    try{
+      if(h.indexOf('//duckduckgo.com/l/') === 0) h = 'https:' + h;
+      if(h.indexOf('/l/?uddg=') === 0 || h.indexOf('https://duckduckgo.com/l/?') === 0){
+        const m = h.match(/[?&]uddg=([^&]+)/);
+        if(m) h = decodeURIComponent(m[1]);
+      }
+      const u = new URL(h, 'https://www.bing.com');
+      if(/(^|\.)bing\.com$/i.test(u.hostname) && u.pathname === '/ck/a'){
+        const v = u.searchParams.get('u') || '';
+        if(v.indexOf('a1') === 0){ const d = dsB64Url(v.slice(2)); if(/^https?:\/\//i.test(d)) h = d; }
+      }
+      const f = new URL(h);
+      if(!/^https?:$/.test(f.protocol)) return '';
+      return f.href;
+    }catch(e){ return ''; }
+  }
+  /* Bing 结果页 HTML（li.b_algo → h2 a[href] + .b_caption p 摘要） */
+  function parseBingHtml(text, k){
+    const out = [];
+    try{
+      const doc = new DOMParser().parseFromString(text, 'text/html');
+      const lis = doc.querySelectorAll('li.b_algo');
+      for(let i = 0; i < lis.length && out.length < k; i++){
+        const it = lis[i];
+        const a = it.querySelector('h2 a');
+        if(!a) continue;
+        const u = dsCleanHref(a.getAttribute('href') || '');
+        if(!u) continue;
+        const sn = it.querySelector('.b_caption p') || it.querySelector('.b_algoSlug') || it.querySelector('p');
+        out.push({ t: (a.textContent || '').trim(), d: (sn && sn.textContent || '').replace(/\s+/g, ' ').trim(), u: u });
+      }
+    }catch(e){}
+    return out;
+  }
   function parseDdg(text, k){
     const out = [];
     try{
       const doc = new DOMParser().parseFromString(text, 'text/html');
       Array.prototype.slice.call(doc.querySelectorAll('.result')).slice(0, k).forEach(it => {
         const a = it.querySelector('.result__a'), sn = it.querySelector('.result__snippet');
-        out.push({ t: (a && a.textContent || '').trim(), d: (sn && sn.textContent || '').trim(), u: a ? (a.getAttribute('href') || '') : '' });
+        out.push({ t: (a && a.textContent || '').trim(), d: (sn && sn.textContent || '').trim(), u: dsCleanHref(a ? (a.getAttribute('href') || '') : '') });
       });
     }catch(e){}
-    return out;
+    return out.filter(x => x.u);
   }
   async function webSearchItems(q, k, opt){
     opt = opt || {};
@@ -3984,12 +4032,19 @@ select.set__inp{appearance:none;background:transparent;border:0}
         if(!items.length) toast('自定义搜索接口返回了无法识别的内容（支持 RSS / DuckDuckGo HTML / JSON），已改用内置搜索');
       }
     }
-    // 1) Bing RSS（返回干净 XML，国内可直连）
-    if(!items.length){
-      const r = await tryOne(() => httpGet('https://www.bing.com/search?format=rss&count=' + k + '&q=' + encodeURIComponent(q), {}));
+    // 1) Bing RSS（返回干净 XML）：先 www 再 cn 镜像
+    const bingHosts = ['https://www.bing.com', 'https://cn.bing.com'];
+    for(let bi = 0; bi < bingHosts.length && !items.length; bi++){
+      const bh = bingHosts[bi];
+      const r = await tryOne(() => httpGet(bh + '/search?format=rss&count=' + k + '&q=' + encodeURIComponent(q), {}));
       if(r && r.status === 200 && r.text && r.text.indexOf('<rss') >= 0) items = parseRssItems(r.text, k);
     }
-    // 2) DuckDuckGo 简版 HTML
+    // 2) Bing 结果页 HTML（RSS 为空/被限时兜底：li.b_algo → h2 a + 摘要）
+    if(!items.length){
+      const r = await tryOne(() => httpGet('https://www.bing.com/search?count=' + k + '&setlang=zh-Hans&q=' + encodeURIComponent(q), {}));
+      if(r && r.status === 200 && r.text) items = parseBingHtml(r.text, k);
+    }
+    // 3) DuckDuckGo 简版 HTML
     if(!items.length){
       const r = await tryOne(() => httpGet('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), {}));
       if(r && r.status === 200 && r.text) items = parseDdg(r.text, k);
@@ -4019,6 +4074,25 @@ select.set__inp{appearance:none;background:transparent;border:0}
       + ' 星期' + '日一二三四五六'[d.getDay()] + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
   }
   function dsCanLLM(){ return !!((LM.ready && LM.nativePort) || (API.key && API.base)); }
+  function dsStopped(){ return !!window.__dsStop; }      // 3.29：用户点了「停止生成」
+  /* URL 归一化（去 www / 去尾斜杠 / 去跟踪参数）用于去重 */
+  function dsNormUrl(u){
+    try{
+      const x = new URL(String(u).trim());
+      const qs = [];
+      x.searchParams.forEach((v, k) => { if(!/^(utm_|spm$|from$|source$|ref$|share|fr$|ivk_sa|vd_source)/i.test(k)) qs.push(k + '=' + v); });
+      return (x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '') + (qs.length ? '?' + qs.sort().join('&') : '')).toLowerCase();
+    }catch(e){ return String(u || '').trim().toLowerCase(); }
+  }
+  /* 带进 prompt 的「资料正文」总共能放多少字：本地引擎按 ctx 倒推（输出预留 + 系统提示 + 历史），API 模式给足 */
+  function dsCorpusChars(){
+    if(!(LM.ready && LM.nativePort)) return 9000;
+    const ctx = LM.ctx || 4096;
+    const outTok = Math.min(LM.max || 2048, Math.max(256, Math.floor(ctx * 0.6)));
+    const sysChars = 900;                                   // 系统提示词 + 日期 + 作答要求 + 历史估算
+    const availTok = Math.max(160, ctx - outTok - Math.floor(sysChars * 0.8) - 80);
+    return Math.max(500, Math.min(9000, Math.floor(availTok / 0.8 * 0.95)));
+  }
   async function dsQuick(messages, maxTokens, temperature, timeoutMs){
     const payload = { messages: messages, max_tokens: maxTokens || 320, temperature: temperature == null ? 0.2 : temperature, stream: false };
     if(LM.ready && LM.nativePort){
@@ -4115,7 +4189,24 @@ select.set__inp{appearance:none;background:transparent;border:0}
     if(text.length < 80) text = lines.join(' ');
     return { title: title.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim(), text: text };
   }
-  async function dsFetchPage(url){
+  function dsMarkdownText(md){
+    let t = String(md || '');
+    t = t.replace(/^Title:.*$/m, '');
+    t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ');
+    t = t.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+    t = t.replace(/```[\s\S]*?```/g, ' ');
+    t = t.replace(/^[ \t]*(#{1,6}|>|[-*+]|\d+\.)[ \t]+/gm, '');
+    t = t.replace(/\n{3,}/g, '\n\n').replace(/[ \t]+/g, ' ').trim();
+    return t;
+  }
+  function dsTitleFromReader(txt, url){
+    const m = String(txt || '').match(/^Title:\s*(.+)$/m);
+    if(m && m[1].trim()) return m[1].trim().slice(0, 120);
+    const h = String(txt || '').match(/^#\s+(.+)$/m);
+    if(h && h[1].trim()) return h[1].trim().slice(0, 120);
+    return dsHost(url) || url;
+  }
+  async function dsFetchDirect(url){
     try{
       const r = await withTimeout(httpGet(url, {}), 10000);
       if(!r || r.status < 200 || r.status >= 400 || !r.text) return null;
@@ -4123,8 +4214,33 @@ select.set__inp{appearance:none;background:transparent;border:0}
       if(head.indexOf('<html') < 0 && head.indexOf('<!doctype') < 0 && head.indexOf('<body') < 0) return null;
       const ex = dsExtract(r.text);
       if(!ex.text || ex.text.length < 80) return null;
-      return { title: ex.title, text: ex.text.length > 2600 ? ex.text.slice(0, 2600) : ex.text };
+      return { title: ex.title, text: ex.text, via: 'direct' };
     }catch(e){ return null; }
+  }
+  /* 3.29：r.jina.ai 阅读代理（无 key 20 次/分钟）—— 直连失败 / 需 JS 渲染 / 正文太短的网页兜底；返回干净 markdown 文本 */
+  async function dsFetchReader(url){
+    try{
+      const r = await withTimeout(httpGet('https://r.jina.ai/' + url, { 'X-Return-Format': 'markdown' }), 14000);
+      if(!r || r.status < 200 || r.status >= 300 || !r.text) return null;
+      if(/^\s*(\{|\[)/.test(r.text)) return null;                 // 代理自己的 JSON 报错
+      const body = dsMarkdownText(r.text);
+      if(body.length < 80) return null;
+      return { title: dsTitleFromReader(r.text, url), text: body, via: 'reader' };
+    }catch(e){ return null; }
+  }
+  const _dsPageCache = {};
+  async function dsFetchPage(url, maxChars){
+    const lim = maxChars || 2600;
+    if(_dsPageCache[url]) return _dsPageCache[url];
+    let pg = await dsFetchDirect(url);
+    if(!pg || !pg.text || pg.text.length < 160){
+      const alt = await dsFetchReader(url);
+      if(alt && (!pg || alt.text.length > (pg.text || '').length)) pg = alt;
+    }
+    if(!pg || !pg.text) return null;
+    if(pg.text.length > lim) pg = { title: pg.title, text: pg.text.slice(0, lim), via: pg.via };
+    if(pg.text.length >= 160) _dsPageCache[url] = pg;
+    return pg;
   }
 
   /* 把最终回答里的 [n] 角标变成可点击引用 */
@@ -4163,6 +4279,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
     }catch(e){}
   }
   window.dsApplyCitations = dsApplyCitations;
+  window.__dsDbg = { dsCleanHref: dsCleanHref, dsNormUrl: dsNormUrl, parseBingHtml: parseBingHtml, parseDdg: parseDdg, dsCorpusChars: dsCorpusChars, dsFetchPage: dsFetchPage };   // 3.29：冒烟测试可直接校验这些纯函数
 
   /* —— 过程块（思考块样式）：正在深入搜索… → 要点 + 「搜索到 N 个网页」+ favicon 行 + 「已浏览 M 个页面」 —— */
   function dsFavColor(h){
@@ -4262,8 +4379,19 @@ select.set__inp{appearance:none;background:transparent;border:0}
       + '要求：queries 给 2～4 条；每条是搜索引擎常用的短关键词（保留关键实体以及年份等限定词），不要写整句问话，每条不超过 24 个字；'
       + '如果问题完全不需要联网（纯计算、闲聊、让你直接创作等），queries 返回空数组 []。';
     const a1 = await dsQuick([{ role:'system', content: sys1 }, { role:'user', content: q }], 320, 0.3, 30000);
+    if(dsStopped()) return { aborted: true };
     if(!a1) return null;               // 规划调用不可用：退回旧版单查询搜索
-    const j1 = dsJson(a1);
+    let j1 = dsJson(a1);
+    if(!j1 || !Array.isArray(j1.queries)){
+      // 3.29：模型没按 JSON 答 → 补问一次「只输出 JSON，把上面的想法改写成规定格式」
+      const a1b = await dsQuick([
+        { role:'system', content:'你只输出一个合法 JSON 对象，不要 markdown、不要解释。' },
+        { role:'user', content:'把下面这段内容改写成 JSON：{"thought":"一句话的想法","queries":["关键词1","关键词2","关键词3"]}。queries 必须是字符串数组（不需要联网就写 []），最多 4 条。\n\n原文：\n' + a1 }
+      ], 200, 0.1, 20000);
+      if(dsStopped()) return { aborted: true };
+      const j1b = dsJson(a1b || '');
+      if(j1b && Array.isArray(j1b.queries)) j1 = j1b;
+    }
     let queries = (j1 && Array.isArray(j1.queries)) ? j1.queries.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 40)).slice(0, 4) : null;
     let thought1 = j1 && j1.thought ? String(j1.thought).trim() : '';
     if(!queries) queries = [q.slice(0, 40)];       // 模型没按 JSON 答：把问题本身当关键词兜底
@@ -4279,12 +4407,19 @@ select.set__inp{appearance:none;background:transparent;border:0}
     ui.phase('正在联网搜索…');
     ui.run('search', 0, []);
     const packs = await Promise.all(queries.map(qq => withTimeout(webSearchItems(qq, 6, { noBackoff: true }), 9000).catch(() => [])));
-    const seen = {}, items = [];
+    if(dsStopped()) return { aborted: true };
+    const seen = {}, hostN = {}, items = [];
     packs.forEach(arr => (arr || []).forEach(x => {
       if(!x || !x.u) return;
-      const key = String(x.u).replace(/#.*$/, '').replace(/\/$/, '');
-      if(seen[key]) return; seen[key] = 1;
-      items.push({ t: String(x.t || '').trim() || x.u, d: String(x.d || '').trim(), u: String(x.u).trim() });
+      const u = String(x.u).trim();
+      if(!/^https?:\/\//i.test(u)) return;
+      const hn = dsHost(u);
+      if(!hn || /(^|\.)(bing\.com|baidu\.com|duckduckgo\.com|google\.com)$/i.test(hn)) return;   // 搜索引擎自身的链接不是结果
+      const key = dsNormUrl(u);
+      if(seen[key]) return;
+      if((hostN[hn] || 0) >= 2) return;               // 3.29：同一站点最多 2 条，来源更多样
+      seen[key] = 1; hostN[hn] = (hostN[hn] || 0) + 1;
+      items.push({ t: String(x.t || '').trim() || u, d: String(x.d || '').trim().slice(0, 300), u: u });
     }));
     const total = items.length;
     if(!total){
@@ -4302,7 +4437,18 @@ select.set__inp{appearance:none;background:transparent;border:0}
       + '请判断哪些网页最值得打开精读（信息量最大、最权威、最贴近用户问题），最多挑 5 个，按价值从高到低排列；如果没有值得读的就返回空数组。'
       + '只输出一个 JSON 对象，不要 markdown 代码块、不要解释，格式：{"thought":"用简体中文写 1～2 句：你打算读哪几个页面、重点关注什么","pick":[编号,编号]}';
     const a2 = await dsQuick([{ role:'system', content: sys2 }, { role:'user', content: '【用户问题】' + q + '\n\n【候选搜索结果】\n' + listForPrompt }], 260, 0.2, 30000);
-    const j2 = dsJson(a2 || '');
+    if(dsStopped()) return { aborted: true };
+    let j2 = dsJson(a2 || '');
+    if(!j2 || !Array.isArray(j2.pick)){
+      // 3.29：挑选结果没按 JSON 答 → 补问一次「给出编号数组」
+      const a2b = await dsQuick([
+        { role:'system', content:'你只输出一个合法 JSON 对象，不要 markdown、不要解释。' },
+        { role:'user', content:'用户问题：' + q + '\n从下面编号 1～' + top.length + ' 的候选里选最值得精读的网页（最多 5 个，按价值排序），只输出：{"thought":"一句话理由","pick":[编号,编号]}，没有值得读的就写 {"thought":"…","pick":[]}。\n\n' + top.map((x, i) => '[' + (i + 1) + '] ' + x.t).join('\n') + '\n\n你上一轮的回答（请改写成 JSON）：\n' + String(a2 || '').slice(0, 600) }
+      ], 180, 0.1, 20000);
+      if(dsStopped()) return { aborted: true };
+      const j2b = dsJson(a2b || '');
+      if(j2b && Array.isArray(j2b.pick)) j2 = j2b;
+    }
     let picks = (j2 && Array.isArray(j2.pick)) ? j2.pick.map(v => parseInt(v, 10)).filter(v => v >= 1 && v <= top.length) : null;
     if(picks === null) picks = top.slice(0, Math.min(3, top.length)).map((_, i) => i + 1);   // 没给出可解析的 JSON：兜底读前 3 篇
     picks = picks.filter((v, i, a) => a.indexOf(v) === i).slice(0, 5);
@@ -4320,10 +4466,11 @@ select.set__inp{appearance:none;background:transparent;border:0}
     const opened = [];
     if(picks.length){
       const pages = await Promise.all(picks.map(n => dsFetchPage(top[n - 1].u)));
+      if(dsStopped()) return { aborted: true };
       picks.forEach((n, i) => {
         const pg = pages[i];
         if(pg && pg.text && pg.text.length >= 80){
-          opened.push({ t: top[n - 1].t || pg.title, u: top[n - 1].u, d: top[n - 1].d, text: pg.text, title2: pg.title || '' });
+          opened.push({ t: top[n - 1].t || pg.title, u: top[n - 1].u, d: top[n - 1].d, text: pg.text, title2: pg.title || '', via: pg.via || 'direct' });
         }
       });
     }
@@ -4332,18 +4479,26 @@ select.set__inp{appearance:none;background:transparent;border:0}
     ui.run('read', readCount, dsDomainList(useItems, 5));
     if(picks.length && !readCount) ui.say('这些网页没能成功打开（可能被站点拦截或需要脚本渲染），改用搜索摘要来回答。');
 
-    // —— 第 5 步：整理带编号的资料 ——
+    // —— 第 5 步：整理带编号的资料（3.29：按上下文预算裁剪每篇正文，避免把 4K 上下文挤爆） ——
     ui.phase('正在整理资料…');
     const sources = useItems.map(x => ({ t: x.t || x.title2 || x.u, u: x.u }));
+    const room = dsCorpusChars();
+    const perPage = Math.max(240, Math.min(2600, Math.floor(room / Math.max(1, useItems.length))));
     const fmtPage = (x, i) => {
       const head = '[' + (i + 1) + '] ' + (x.t || x.title2 || x.u) + '\n来源：' + x.u;
-      return x.text ? (head + '\n正文摘录：\n' + x.text) : (head + '\n摘要：' + (x.d || '（无）'));
+      if(!x.text) return head + '\n摘要：' + (x.d || '（无）').slice(0, perPage);
+      let tx = x.text;
+      if(tx.length > perPage){                       // 保留开头（主题句/定义）+ 结尾（结论），中间用省略号
+        const aLen = Math.floor(perPage * 0.64), bLen = Math.floor(perPage * 0.30);
+        tx = tx.slice(0, aLen).replace(/\s+\S*$/, '') + '\n…（节选）…\n' + tx.slice(-bLen).replace(/^\S*\s+/, '');
+      }
+      return head + '\n正文摘录：\n' + tx;
     };
     const aug = '【联网搜索资料】（编号即引用角标；资料摘自网页，可能夹带无关内容）\n' + useItems.map(fmtPage).join('\n\n') + '\n\n【用户问题】' + q;
     const sysNote = '\n\n作答要求：上面的【联网搜索资料】是你通过联网搜索并阅读网页得到的。请优先依据这些资料回答用户问题，综合多篇资料而不是只复述某一篇；'
       + '每一处用到资料的内容，请在相应句子末尾标上对应的引用编号，如 [1]、[2][3]；不要虚构编号，也不要在资料没有支撑的内容后面标编号；'
       + '资料不足以回答的部分请直接说明，不要编造。正文里不要写「根据资料」「根据搜索结果」之类的套话，直接、清晰、简洁地作答。';
-    return { handled: true, aug: aug, sysNote: sysNote, sources: sources, opened: readCount, total: total };
+    return { handled: true, aug: aug, sysNote: sysNote, sources: sources, opened: readCount, total: total, perPage: perPage, reader: opened.filter(x => x.via === 'reader').length };
   }
 
   /* ---------- 内置词向量（离线、确定性） ---------- */
@@ -4516,6 +4671,8 @@ select.set__inp{appearance:none;background:transparent;border:0}
       let aug = q;
       let sysNote = '';
       window.__dsPendingSources = null;
+      window.__dsStop = false;
+      try{ state.streaming = true; stopRequested = false; setSending(true); }catch(e){}   // 3.29：搜索阶段也进入「生成中」状态（发送键变停止键，可随时中止）
       let preMsg = null, trace = null;
       let deep = dsCanLLM() && !!LM.ready;       // 只有本地引擎/API 真的在跑时才走高阶深度搜索
       try{
@@ -4544,6 +4701,16 @@ select.set__inp{appearance:none;background:transparent;border:0}
               fail: function(m){ window.dsTraceFail(trace, m); }
             });
           }catch(e){ ds = null; }
+          if(ds && ds.aborted){
+            // 3.29：用户在搜索阶段点了「停止生成」→ 收起过程块、复位状态，不再调用模型
+            window.dsTracePhase(trace, '已停止搜索');
+            try{ if(preMsg && preMsg.parentNode) preMsg.remove(); }catch(e){}
+            window.__dsPreMsg = null; window.__dsPendingSources = null;
+            try{ state.streaming = false; setSending(false); }catch(e){}
+            try{ stopRequested = false; }catch(e){}
+            window.__dsStop = false;
+            return;
+          }
           if(!ds){
             // 规划调用失败：退回旧版单查询搜索，复用已建好的消息
             const web = await webSearch(q, 5);
@@ -5058,7 +5225,7 @@ html[data-theme="dark"] .cs__row{background:rgba(255,255,255,.06)}
     { name:'初雪', desc:'温柔少女', type:'local', sid: 12, rate: 1.0 },
     { name:'系统音色', desc:'跟随手机朗读引擎', type:'sys' }
   ];
-  var C = { on:false, st:'idle', t0:0, timer:null, voice:0, fail:0, retryT:null, guard:null, awaitRes:false, lastQ:'' };
+  var C = { on:false, st:'idle', t0:0, timer:null, voice:0, fail:0, retryT:null, guard:null, awaitRes:false, lastQ:'', pushed:false, cap:null };
   function el(id){ return document.getElementById(id); }
   function setSt(st, txt){
     C.st = st;
@@ -5094,18 +5261,45 @@ html[data-theme="dark"] .cs__row{background:rgba(255,255,255,.06)}
       if(!C.on || C.st === 'paused' || C.st === 'speaking') return;
       C.awaitRes = false;
       el('callMic').classList.remove('off');
-      var sub = el('callSubs'); if(sub) sub.textContent = '';
+      stopCap();
+      var tb = el('callType'); if(tb && tb.classList.contains('show')){ tb.classList.remove('show'); el('callTxt').classList.remove('on'); try{ el('callInput').blur(); }catch(e){} }   // 3.29：回到语音时自动收起文字输入条
+      var sub = el('callSubs'); if(sub && !window.__dsLiveText) sub.textContent = '';
       setSt('listening', '正在聆听');
       try{ NATIVE.listen(); }catch(e){ setSt('error', '麦克风打不开：' + (e && e.message || e)); }
     }, delay || 0);
   }
+  /* 3.29：思考阶段的实时字幕——状态行显示搜索进度（正在联网搜索… / 正在阅读网页正文…），下方显示已生成的回答片段 */
+  function stopCap(){ if(C.cap){ clearInterval(C.cap); C.cap = null; } }
+  function startCap(){
+    stopCap();
+    C.cap = setInterval(function(){
+      if(!C.on || C.st !== 'thinking'){ stopCap(); return; }
+      try{
+        var all = document.querySelectorAll('.msg--ai'); var m = all[all.length - 1];
+        if(m){
+          var lb = m.querySelector('.think.trace-on .think__label') || m.querySelector('.think__label');
+          if(lb){ var txt = (lb.textContent || '').replace(/\s+/g, ' ').trim(); if(txt && !/^已(思考|深度搜索)/.test(txt)){ var stt = el('callStateTxt'); if(stt && stt.textContent !== txt) stt.textContent = txt; } }
+        }
+        var lt = String(window.__dsLiveText || '').replace(/\*\*|__|```|`/g, '').replace(/^#{1,6}\s+/gm, '').replace(/\s+/g, ' ').trim();   // 去掉 markdown 记号再当字幕
+        var sub = el('callSubs');
+        if(lt && sub){
+          var cap = '“' + (C.lastQ || '').slice(0, 36) + '”\n' + lt.slice(-120);
+          if(sub.textContent !== cap) sub.textContent = cap;
+        }
+      }catch(e){}
+    }, 260);
+  }
   function startCall(){
     if(C.on) return;
     if(typeof NATIVE === 'undefined' || !NATIVE || !NATIVE.listen){ toast('通话需要安装本 App 并使用系统语音识别服务'); return; }
+    stopSpeech();                                   // 3.29：开始通话先停掉可能还在播的朗读
+    window.__dsLiveText = null;
     C.on = true; C.fail = 0; C.awaitRes = false;
     loadVoice();
     el('callTitle').textContent = ((el('topTitle') && el('topTitle').textContent) || '新对话').trim() || '新对话';
     el('callSubs').textContent = '';
+    try{ if(NATIVE.keepScreenOn) NATIVE.keepScreenOn(true); }catch(e){}                 // 3.29：通话期间屏幕常亮
+    try{ if(!C.pushed){ history.pushState({ dsCall: 1 }, ''); C.pushed = true; } }catch(e){}   // 3.29：返回键/返回手势 = 挂断
     el('callType').classList.remove('show'); el('callTxt').classList.remove('on');
     el('callMic').classList.remove('off');
     el('call').classList.add('show'); el('call').setAttribute('aria-hidden', 'false');
@@ -5114,15 +5308,20 @@ html[data-theme="dark"] .cs__row{background:rgba(255,255,255,.06)}
     if(CALL_VOICES[C.voice].type === 'local'){ try{ NATIVE.ttsInit(); }catch(e){} }   // 预加载本地音色模型
     callListen(0);
   }
-  function endCall(){
+  function endCall(fromBack){
     if(!C.on) return;
     C.on = false; C.st = 'idle';
-    clearInterval(C.timer); C.timer = null; clearTimeout(C.retryT); clearTimeout(C.guard);
+    clearInterval(C.timer); C.timer = null; clearTimeout(C.retryT); clearTimeout(C.guard); stopCap();
     try{ if(NATIVE && NATIVE.stopListen) NATIVE.stopListen(); }catch(e){}
     stopSpeech();
+    try{ if(NATIVE.keepScreenOn) NATIVE.keepScreenOn(false); }catch(e){}
     el('callSheet').classList.remove('show');
     el('call').classList.remove('show'); el('call').setAttribute('aria-hidden', 'true');
+    if(C.pushed){ C.pushed = false; if(!fromBack){ try{ history.back(); }catch(e){} } }
+    try{ if(typeof scrollBottom === 'function') scrollBottom(); }catch(e){}
+    try{ window.__dsLiveText = null; }catch(e){}
   }
+  window.addEventListener('popstate', function(){ if(C.on){ C.pushed = false; endCall(true); } });   // 3.29：系统返回 = 挂断
   window.__dsCallActive = function(){ return C.on; };
 
   // —— 语音识别回调（由 patch.py 的 onNativeEvent 转进来；返回 true 表示已由通话页接管）——
@@ -5162,7 +5361,9 @@ html[data-theme="dark"] .cs__row{background:rgba(255,255,255,.06)}
   function askText(text){
     C.lastQ = text;
     clearTimeout(C.guard);
+    window.__dsLiveText = null;
     setSt('thinking', '正在思考');
+    startCap();
     try{
       var inp = document.getElementById('input');
       if(inp){ inp.value = text; if(typeof autosize === 'function') autosize(); }
@@ -5173,6 +5374,7 @@ html[data-theme="dark"] .cs__row{background:rgba(255,255,255,.06)}
 
   // —— 回答完成（streamLocal / streamAnswer 末尾派发）→ 开始朗读 ——
   window.addEventListener('ds-answer-done', function(e){
+    stopCap();
     if(!C.on || C.st !== 'thinking') return;
     var d = (e && e.detail) || {};
     var txt = speakable(String(d.text || '').trim());

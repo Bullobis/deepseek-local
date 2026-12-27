@@ -552,6 +552,117 @@ public class MainActivity extends Activity {
             }).start();
         }
 
+        // 3.29：字节级取网页 + 按 Content-Type / <meta charset> 嗅探字符集解码（GBK / GB18030 / Big5 中文页不再乱码）
+        // 回调与 httpGet 相同：window.__dsHttp(id, status, text)
+        @JavascriptInterface
+        public void httpGetEx(final String id, final String url, final String headersJson) {
+            new Thread(new Runnable() {
+                public void run() {
+                    int status = 0;
+                    String resp = "";
+                    HttpURLConnection conn = null;
+                    try {
+                        java.net.URL u = new java.net.URL(url);
+                        conn = (HttpURLConnection) u.openConnection();
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(25000);
+                        conn.setRequestMethod("GET");
+                        conn.setInstanceFollowRedirects(true);
+                        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36");
+                        conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.6");
+                        conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.6");
+                        if (headersJson != null && headersJson.length() > 2) {
+                            org.json.JSONObject h = new org.json.JSONObject(headersJson);
+                            java.util.Iterator<String> it = h.keys();
+                            while (it.hasNext()) { String k = it.next(); conn.setRequestProperty(k, h.optString(k)); }
+                        }
+                        status = conn.getResponseCode();
+                        java.io.InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                        byte[] raw = readBytes(is);
+                        String ct = "";
+                        try { ct = conn.getContentType(); } catch (Throwable ignored) {}
+                        resp = decodeSmart(raw, ct);
+                    } catch (Throwable t) {
+                        status = -1;
+                        resp = String.valueOf(t.getMessage());
+                    } finally {
+                        if (conn != null) conn.disconnect();
+                    }
+                    final int st = status;
+                    final String rs = resp;
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            try {
+                                String js = "window.__dsHttp && window.__dsHttp(" + org.json.JSONObject.quote(id) + "," + st + "," + org.json.JSONObject.quote(rs) + ")";
+                                web.evaluateJavascript(js, null);
+                            } catch (Throwable t) {}
+                        }
+                    });
+                }
+            }).start();
+        }
+
+        // 3.29：语音通话期间保持屏幕常亮
+        @JavascriptInterface
+        public void keepScreenOn(final boolean on) {
+            ui.post(new Runnable() {
+                public void run() {
+                    try {
+                        if (on) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    } catch (Throwable ignored) {}
+                }
+            });
+        }
+
+        private byte[] readBytes(java.io.InputStream is) throws java.io.IOException {
+            if (is == null) return new byte[0];
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+            is.close();
+            return bos.toByteArray();
+        }
+
+        // 字符集判定：BOM > HTTP Content-Type 的 charset > 前 4KB 的 <meta charset> / content="...charset=..." > 严格 UTF-8 校验
+        private String decodeSmart(byte[] raw, String contentType) {
+            if (raw == null || raw.length == 0) return "";
+            if (raw.length >= 3 && (raw[0] & 0xff) == 0xEF && (raw[1] & 0xff) == 0xBB && (raw[2] & 0xff) == 0xBF) {
+                try { return new String(raw, 3, raw.length - 3, "UTF-8"); } catch (Throwable ignored) {}
+            }
+            String cs = null;
+            if (contentType != null) {
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("charset\\s*=\\s*[\"']?([\\w\\-]+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(contentType);
+                if (m.find()) cs = m.group(1);
+            }
+            if (cs == null) {
+                int lim = Math.min(raw.length, 4096);
+                StringBuilder sb = new StringBuilder(lim);
+                for (int i = 0; i < lim; i++) {
+                    int b = raw[i] & 0xff;
+                    sb.append((b >= 32 && b < 127) || b == 10 || b == 13 || b == 9 ? (char) b : ' ');
+                }
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("charset\\s*=\\s*[\"']?([\\w\\-]+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(sb);
+                if (m.find()) cs = m.group(1);
+            }
+            if (cs != null) {
+                cs = cs.toLowerCase(java.util.Locale.US);
+                if (cs.equals("gb2312") || cs.equals("gbk") || cs.equals("x-gbk") || cs.equals("gb_2312-80") || cs.equals("gb_2312")) cs = "GB18030";
+                else if (cs.equals("big5") || cs.equals("big5-hkscs")) cs = "Big5";
+                try { return new String(raw, java.nio.charset.Charset.forName(cs)); } catch (Throwable ignored) {}
+            }
+            try {   // 没声明：能严格按 UTF-8 解开就用 UTF-8（含非法字节会抛异常）
+                return java.nio.charset.Charset.forName("UTF-8").newDecoder()
+                        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                        .decode(java.nio.ByteBuffer.wrap(raw)).toString();
+            } catch (Throwable ignored) {
+                try { return new String(raw, java.nio.charset.Charset.forName("GB18030")); }
+                catch (Throwable ignored2) { return new String(raw, java.nio.charset.Charset.forName("UTF-8")); }
+            }
+        }
+
         @JavascriptInterface
         public String log() {
             synchronized (logBuf) { return logBuf.toString(); }

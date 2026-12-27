@@ -14,6 +14,12 @@
 
 ## 截图
 
+3.29 新增 / 优化：
+
+| 深度搜索（资料节选 + 引用角标） | 搜索中止（发送键变停止键） | 通话 · 思考阶段实时字幕 |
+| --- | --- | --- |
+| ![search29](docs/screenshots/shot_29_search.png) | ![stop29](docs/screenshots/shot_29_search_stopping.png) | ![cap29](docs/screenshots/shot_29_call_caption.png) |
+
 3.28 新增：复刻原版「深度搜索」样式与「语音通话」：
 
 | 深度搜索（原版样式） | 搜索进行中 | 通话 · 正在聆听 |
@@ -118,6 +124,27 @@
 若模型规划调用本身失败（引擎未就绪 / 返回空），自动降级为 3.27 的单查询搜索（`webSearch`）。
 浏览器模式 / 演示模式没有可用 LLM 时行为与 3.27 一致。
 
+### 3.29 深度搜索优化（对应「搜索一下相关，还要优化项目」）
+| 优化 | 做法 |
+| --- | --- |
+| 资料量按上下文预算裁剪 | `dsCorpusChars()`：本地引擎从 `LM.ctx` 倒推 —— 扣掉输出预留（`LM.max`，上限 `ctx*0.6`）、系统提示/作答要求/历史约 900 字后，得到「资料正文」总字数（4K 上下文 + 2048 输出时约 1480 字；API 模式 9000 字）。`perPage = 总预算 / 页数`（240～2600 字），超长正文保留开头 64% + 结尾 30%，中间标 `…（节选）…`，避免 4K 上下文把资料从中间截断或把来源挤掉。 |
+| 中文网页不再乱码 | 原生新增 `Bridge.httpGetEx(id,url,headers)`（字节级取回再解码）：BOM → HTTP `Content-Type` 的 charset → 前 4KB 的 `<meta charset>` / `content="…charset=…"` → 严格 UTF-8 校验失败则按 GB18030；`gb2312/gbk` 归一为 `GB18030`，`big5*` 归一为 `Big5`。前端 `httpGet()` 优先调 `httpGetEx`，旧版 App 自动退回 `httpGet`。 |
+| 抓不到正文时用阅读代理兜底 | 直连失败 / 非 HTML / 抽出的正文 < 160 字（典型是需要 JS 渲染的 SPA）时，再请求 `https://r.jina.ai/<url>`（带 `X-Return-Format: markdown`，无 key 约 20 次/分钟，14 秒超时），`dsMarkdownText()` 去图片/链接/代码块/标题记号后当作正文，标题取 `Title:` 行或首个 `#` 标题；同一 URL 本次会话内缓存，代理返回 JSON 报错或正文不足 80 字视为失败。 |
+| 搜索链路兜底更全 | 自定义搜索接口 → Bing RSS（`www.bing.com` → `cn.bing.com` 镜像）→ **Bing 结果页 HTML**（`li.b_algo h2 a` + `.b_caption p` 摘要）→ DuckDuckGo 简版 HTML。`dsCleanHref()` 还原 Bing `/ck/a?…u=a1<base64url>` 与 DuckDuckGo `/l/?uddg=` 跳转链接，非 http(s) 链接丢弃。 |
+| 来源去重与多样性 | `dsNormUrl()` 归一化（去 `www.`、去尾斜杠、去 `utm_* / spm / from / share…` 跟踪参数）后去重；同一站点最多保留 2 条；搜索引擎自身域名（bing/baidu/duckduckgo/google）不算结果。 |
+| 模型没按 JSON 答时补问一次 | 规划（`queries`）和挑选（`pick`）两步解析失败时，追加一次「你只输出一个合法 JSON 对象」的小请求（约 200 tokens，0.1 温度，20 秒超时）让模型改写上一轮回答；补问仍失败才走原兜底（问题本身当关键词 / 读前 3 篇）。 |
+| 搜索阶段可停止 | 进入 `window.respond` 就置 `state.streaming = true` + 发送键变停止键；点停止会置 `window.__dsStop` 并 `abort()`。深度搜索在每次 `await` 之后检查 `dsStopped()`，命中就返回 `{aborted:true}`：移除预建的过程块消息、复位按钮与状态，不再调用模型（不会再出现「点了停止还在搜、还在答」）。 |
+| 调试导出 | `window.__dsDbg` 暴露 `dsCleanHref / dsNormUrl / parseBingHtml / parseDdg / dsCorpusChars / dsFetchPage` 供冒烟测试直接校验。 |
+
+### 3.29 语音通话优化
+| 优化 | 做法 |
+| --- | --- |
+| 返回键 / 返回手势 = 挂断 | 开始通话时 `history.pushState({dsCall:1})`；`popstate` 触发 `endCall(true)`；点挂断按钮则先收尾再 `history.back()` 把刚压入的历史弹掉。 |
+| 通话期间屏幕常亮 | 原生 `Bridge.keepScreenOn(boolean)` 加/清 `FLAG_KEEP_SCREEN_ON`；开始通话置 true，挂断置 false。 |
+| 思考阶段实时字幕 | 250ms 轮询：状态行显示最新过程文案（例如「正在联网搜索…」「正在阅读网页正文…」，结束的「已深度搜索…」不覆盖状态行）；下方字幕显示 `“问题” + 已生成回答的末尾 120 字`（`streamLocal` 每次渲染写入 `window.__dsLiveText`，去掉 `**` / `#` / 反引号等 markdown 记号）。进入朗读或回到聆听即停表。 |
+| 回到语音自动收起文字条 | `callListen()` 里若「文」输入条开着就收起、失焦并复位「文」键高亮。 |
+| 开始通话先停旧朗读 | `startCall()` 先 `ttsStop + stopSpeak`，并清空 `__dsLiveText`，避免和消息朗读按钮的旧朗读叠音。 |
+
 ### 语音通话（3.28）
 - 顶栏电话按钮进入全屏通话页：左上标题（当前对话标题）+「通话中 mm:ss」计时，右上设置图标；中间是发光渐变球 + 状态文案（正在聆听 / 正在思考 / 正在回答 / 已暂停 / 出错），底部麦克风 · 红色挂断 ·「文」三键。
 - 循环：`NATIVE.listen()`（系统 `SpeechRecognizer`）→ `final` 文本自动填入输入并 `send()`（同样走深度搜索 / 思考 / 知识库）→ `ds-answer-done` 事件拿到最终回答 → 去掉 Markdown 记号与 `[n]` 角标后朗读（前 900 字）→ 播完自动再次聆听。
@@ -196,8 +223,9 @@
 ├── tools/
 │   ├── build.sh            # 一条命令出签名 APK 的脚本（说明见 docs/BUILD.md）
 │   ├── check-js.py         # 抽出页面里每段 <script> 跑 node --check
-│   └── static-check.py     # 3.27 / 3.28 关键改动静态自检（CI 用）
+│   └── static-check.py     # 3.27 / 3.28 / 3.29 关键改动静态自检（CI 用）
 ├── tests/
+│   ├── smoke_3.29.js       # Playwright 冒烟 + 截图（3.29：上下文字预算、阅读代理、Bing/DDG 跳转、JSON 补问、中止、通话字幕/常亮/返回键）
 │   ├── smoke_3.28.js       # Playwright 冒烟 + 截图（mock NativeLM/fetch：深度搜索流程、通话状态循环、音色弹层）
 │   ├── smoke_3.27.js       # Playwright 冒烟（mock NativeLM，覆盖 3.27 改动）
 │   └── make_screenshots_3.27.js
@@ -213,7 +241,7 @@
 
 ## 快速开始
 
-1. 到 [Releases](../../releases) 下载最新 `DeepSeek-local-3.28.apk`（arm64-v8a，Android 9+，约 58 MB）。
+1. 到 [Releases](../../releases) 下载最新 `DeepSeek-local-3.29.apk`（arm64-v8a，Android 9+，约 58 MB）。
 2. 安装后打开，点右上角 `＋` → 本地模型面板 → 选择模型点「下载」（默认走 hf-mirror）。
 3. 下载完点行内「加载」，等状态变成「引擎就绪」就可以对话了。
 4. 朗读音色：设置 → 朗读音色 → 「初始化」→ 选一个音色；或直接选系统音色。
@@ -237,7 +265,7 @@ cp web/index.html build/proj/assets/www/index.html
 python3 web/patch.py build/proj/assets/www/index.html
 
 # 4) aapt2 / zipalign / apksigner 打包签名（tools/build.sh 全套）
-./tools/build.sh 48 3.28
+./tools/build.sh 49 3.29
 ```
 
 ---
@@ -246,6 +274,7 @@ python3 web/patch.py build/proj/assets/www/index.html
 
 | 版本 | 内容 |
 | --- | --- |
+| 3.29 | 深度搜索：资料量按 `LM.ctx` 预算裁剪（`dsCorpusChars`，4K 上下文约 1480 字，保留头尾标 `…（节选）…`）；原生 `httpGetEx` 字节级字符集嗅探（GBK/GB18030/Big5 中文页不再乱码）；`r.jina.ai` 阅读代理兜底（需 JS 渲染 / 直连失败 / 正文过短）；搜索链路新增 Bing 结果页 HTML 解析与 `cn.bing.com` 镜像、Bing `/ck/a` 与 DDG `uddg` 跳转链接还原；URL 归一化去重 + 同站限 2 条；规划 / 挑选 JSON 补问重试；搜索阶段发送键变停止键、可立即中止。通话：返回键挂断、`keepScreenOn` 屏幕常亮、思考阶段实时字幕与搜索进度、回到语音收起文字条、开始通话先停旧朗读。修复：搜索阶段 `state.streaming` 未置位导致发送键仍是「发送」 |
 | 3.28 | 原版搜索样式「深度搜索」：模型决定关键词（多条 JSON）→ 多路搜索去重 → 模型挑选要读的网页 → 抓正文 → 带可点击 `[n]` 引用角标的回答与来源列表；过程块实时显示思考要点 +「搜索到 N 个网页」/「已浏览 M 个页面」+ 站点图标行（失败退化为首字母圆点）。新增「语音通话」全屏页：发光球 + 正在聆听 / 思考 / 回答、计时、麦克风暂停/打断、挂断、「文」文字输入、朗读音色弹层（3 个本地 aishell3 预设 + 系统音色、智能搜索开关）；原生新增 `ttsSpeakAsync` 异步朗读与 `ttsplay` 播完事件、系统 TTS `UtteranceProgressListener`、`TtsEngine.isPlaying()` |
 | 3.27 | 优化：下载断点续传 + 空间预检；`ttsInit` 异步不卡界面；会话存储配额自动瘦身并提示；流式渲染 100ms 节流；上下文按字符预算裁剪；知识库引用阈值/片段查看/上限计数修正；自定义搜索接口 + 可点击来源；导出完整备份（可写「下载/DeepSeekLocal」）与导入恢复；自动标题开关；外链走系统浏览器；WebView 关本地文件访问；修复设置页内弹窗/toast 被遮挡、3 处 `window.NATIVE` 误用 |
 | 3.26 | 全面排查：朗读按钮可真正停止本地语音；本地朗读遵循语速；修复相册选图请求码冲突；文本文件成为对话附件；置顶 / 重命名 / 对话信息 / 分享 / 退出登录全部可用；联网搜索；版本号动态读取 |
@@ -264,7 +293,7 @@ python3 web/patch.py build/proj/assets/www/index.html
 - APK 58 MB 里约 32 MB 是内置的 aishell3 模型；没有改成「首次启动按需下载」，因为官方发布的是 `.tar.bz2`，Android 标准库没有 bz2/tar 解包，需要额外引入解压库或自建分发地址，暂未做。
 - 手机内存决定能跑多大的模型：0.5B 级一般 10 tok/s 上下，1B 级更慢且需要 4 GB 以上可用内存。
 - 联网搜索依赖 Bing RSS / DuckDuckGo HTML 的公开页面结构，接口变动可能失效（可在 设置 → API 接入 里改用自己的搜索接口）。
-- 深度搜索的「读取网页正文」只解析静态 HTML：需要 JS 渲染的站点、PDF、GBK 等非 UTF-8 编码的页面可能取不到正文或出现乱码，此时自动退回搜索摘要作答并如实说明；关键词规划 / 挑选文章各多一次非流式模型调用（本地小模型通常 1～3 秒），弱机耗时更明显。
+- 深度搜索的「读取网页正文」优先直连解析静态 HTML；中文编码（GBK / GB18030 / Big5）由原生 `httpGetEx` 嗅探解码，需要 JS 渲染或直连失败的页面自动退回 `r.jina.ai` 阅读代理（公共免费服务，约 20 次/分钟，不可达时再退回搜索摘要作答并如实说明）；PDF 仍不解析。关键词规划 / 挑选文章各多一次非流式模型调用（本地小模型通常 1～3 秒，JSON 解析失败时会补问一次，弱机更久）；4K 上下文的本地模型每篇正文只能节选约 300～500 字，想要更完整的资料请在设置里把上下文调到 8K 或改用 API 模式。
 - 通话的语音识别用的是手机系统自带的 `SpeechRecognizer`（多数国产 ROM 有内置识别服务，部分机型需联网）；若机内没有可用识别服务，通话页会提示并引导用「文」输入文字。手机浏览器 / 电脑浏览器没有原生桥接，通话按钮会提示需要安装 App。
 - 知识库片段上限 600、会话最多 60 条，受 `localStorage`（约 5 MB）限制，超出会按上文策略裁剪/移除并提示。
 - 系统 TTS 音色的名称与数量完全取决于手机装了什么引擎。
