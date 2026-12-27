@@ -18,7 +18,7 @@ jobs:
         with:
           node-version: '20'
 
-      - name: 静态自检（3.27 关键改动是否都在）
+      - name: 静态自检（3.27 / 3.28 关键改动是否都在）
         run: python3 tools/static-check.py
 
       - name: 补丁脚本锚点断言 + 逐段 JS 语法检查
@@ -51,3 +51,7 @@ jobs:
           cp -r web/assets /tmp/assets
           (cd /tmp && python3 -m http.server 8831 >/dev/null 2>&1 &) ; sleep 1
           PLAYWRIGHT_PATH=./node_modules/playwright BASE_URL=http://127.0.0.1:8831/patched.html node tests/smoke_3.27.js
+      - name: 冒烟测试 3.28（深度搜索 + 通话状态循环）
+        run: |
+          cp /tmp/patched.html /tmp/patched28.html
+          PLAYWRIGHT_PATH=./node_modules/playwright BASE_URL=http://127.0.0.1:8831/patched28.html node tests/smoke_3.28.js

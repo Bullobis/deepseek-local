@@ -29,6 +29,7 @@ public class TtsEngine {
     private static long lastMs = 0;
     private static String step = "start";
     private static AudioTrack track;
+    private static volatile int playFrames = 0;
     /** 无锁判断是否已就绪：避免 UI 线程/JS 桥线程去等 init 的 synchronized 锁 */
     private static volatile boolean inited = false;
 
@@ -139,6 +140,7 @@ public class TtsEngine {
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
                     .setBufferSizeInBytes(Math.max(minBuf, pcm.length * 2))
                     .setTransferMode(AudioTrack.MODE_STATIC).build();
+            playFrames = pcm.length;
             track.write(pcm, 0, pcm.length);
             track.play();
             step = "ok"; state = "ready";
@@ -298,6 +300,19 @@ public class TtsEngine {
     static void stopPlay() {
         AudioTrack t = track;
         track = null;
+        playFrames = 0;
         if (t != null) { try { t.stop(); } catch (Throwable ignored) {} try { t.release(); } catch (Throwable ignored) {} }
+    }
+
+    /** 是否正在出声（静态模式 AudioTrack：播放头到末尾或状态不再是 PLAYING 即视为播完） */
+    static boolean isPlaying() {
+        AudioTrack t = track;
+        if (t == null) return false;
+        try {
+            if (t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) return false;
+            int head = t.getPlaybackHeadPosition();
+            if (head > 0 && playFrames > 0 && head >= playFrames) return false;
+            return true;
+        } catch (Throwable e) { return false; }
     }
 }

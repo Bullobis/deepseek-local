@@ -829,6 +829,7 @@ html[data-theme="dark"] .top{background:var(--bg)}
       <button class="ibtn" id="drawerBtn" aria-label="菜单"><svg class="icon"><use href="#i-menu24"/></svg></button>
       <svg class="mb__logo" viewBox="0 0 143 23" aria-label="deepseek"><use href="#i-wordmark"/></svg>
       <div class="mb__right">
+        <button class="ibtn" id="callBtn" aria-label="语音通话"><svg class="icon"><use href="#i-phone24"/></svg></button>
         <button class="ibtn off" id="muteBtn" aria-label="朗读"><svg class="icon"><use href="#i-mute24"/></svg></button>
         <button class="ibtn" id="mbNewBtn" aria-label="新对话"><svg class="icon"><use href="#i-plus-circle"/></svg></button>
       </div>
@@ -1507,6 +1508,7 @@ function streamAnswer(q){
     scrollBottom();
     saveTurn(msg, q);
     maybeRead(msg);
+    try{ window.dispatchEvent(new CustomEvent('ds-answer-done', { detail: { msg: msg, q: q, text: answer.innerText || '' } })); }catch(e){}
   };
 
   if(!blocks.length){ finish(); return; }
@@ -2317,6 +2319,15 @@ function mdToHtml(src){
 /* ---------- 本地回答 ---------- */
 function lmThinkBlock(thinkEl){
   thinkEl.style.display = 'block';
+  if(thinkEl.__trace){
+    // 3.28 深度搜索：保留上面的搜索过程块，只在下面追加/复用模型自己的思考正文
+    let bd = $('.think__body', thinkEl);
+    if(!bd){ bd = document.createElement('div'); bd.className = 'think__body'; thinkEl.appendChild(bd); }
+    bd.classList.add('streaming');
+    if(!thinkEl.__hooked){ thinkEl.__hooked = true; const h = $('.think__head', thinkEl); if(h) h.addEventListener('click', () => thinkEl.classList.toggle('open')); }
+    thinkEl.classList.add('open');
+    return bd;
+  }
   thinkEl.innerHTML = `
     <div class="think__head">
       <svg class="i-think"><use href="#i-think"/></svg>
@@ -2331,9 +2342,11 @@ function lmThinkBlock(thinkEl){
 
 async function streamLocal(q){
   const m = LM_MODELS.find(x => x.id === LM.modelId);
-  const msg = addAssistant();
+  const msg = window.__dsPreMsg || addAssistant();
+  window.__dsPreMsg = null;
   const answer = $('.answer', msg);
   const thinkEl = $('.think', msg);
+  if(thinkEl && thinkEl.__trace && window.dsTracePhase) window.dsTracePhase(thinkEl.__trace, '正在整合资料作答…');
 
   state.streaming = true;
   stopRequested = false;
@@ -2487,13 +2500,16 @@ async function streamLocal(q){
     thinkBody = lmThinkBlock(thinkEl);
     thinkBody.classList.remove('streaming');
     thinkBody.innerHTML = think.split(/\n{2,}/).map(t => '<p>' + lmEsc(t).replace(/\n/g, '<br>') + '</p>').join('');
-    $('.think__label', thinkEl).textContent = '已思考（用时 ' + Math.max(1, Math.round((performance.now() - t0) / 1000)) + ' 秒）';
-    thinkEl.classList.remove('open');
+    if(!thinkEl.__trace){
+      $('.think__label', thinkEl).textContent = '已思考（用时 ' + Math.max(1, Math.round((performance.now() - t0) / 1000)) + ' 秒）';
+      thinkEl.classList.remove('open');
+    }
   }
 
   if(text.trim()){
     answer.innerHTML = mdToHtml(text);
     bindCodeCopy(answer);
+    if(thinkEl && thinkEl.__trace && typeof window.dsApplyCitations === 'function') window.dsApplyCitations(answer, thinkEl.__trace.sources || []);
   }else{
     answer.innerHTML = '<p>' + (stopRequested ? '已停止生成。' : '模型没有给出正文内容，可调大「最大输出」或换用参数更大的模型再试。') + '</p>';
   }
@@ -2502,8 +2518,16 @@ async function streamLocal(q){
     thinkBody.classList.remove('streaming');
     thinkBody.innerHTML = think.split(/\n{2,}/).map(t => '<p>' + lmEsc(t).replace(/\n/g, '<br>') + '</p>').join('');
     const secs = Math.max(1, Math.round((performance.now() - t0) / 1000));
-    $('.think__label', thinkEl).textContent = '已思考（用时 ' + secs + ' 秒）';
-    thinkEl.classList.remove('open');
+    if(thinkEl.__trace){
+      $('.think__label', thinkEl).textContent = '已深度搜索（用时 ' + Math.max(1, Math.round((performance.now() - thinkEl.__trace.t0) / 1000)) + ' 秒）';
+    } else {
+      $('.think__label', thinkEl).textContent = '已思考（用时 ' + secs + ' 秒）';
+      thinkEl.classList.remove('open');
+    }
+  }
+  if(thinkEl && thinkEl.__trace){
+    const lb = $('.think__label', thinkEl);
+    if(lb) lb.textContent = '已深度搜索（用时 ' + Math.max(1, Math.round((performance.now() - thinkEl.__trace.t0) / 1000)) + ' 秒）';
   }
 
   msg.__usage = {
@@ -2540,6 +2564,7 @@ async function streamLocal(q){
   saveTurn(msg, q);
   maybeRead(msg);
   lmSyncEntry();
+  try{ window.dispatchEvent(new CustomEvent('ds-answer-done', { detail: { msg: msg, q: q, text: text, think: think || '' } })); }catch(e){}
 }
 
 /* 所有回答入口：本地模型就绪并启用时走本地，否则走演示 */
@@ -2750,6 +2775,7 @@ function dsSpeak(txt){
 }
 function maybeRead(msg){
   if(!autoRead) return;
+  if(window.__dsCallActive && window.__dsCallActive()) return;   // 3.28：通话中由通话页自己朗读，避免重复出声
   const el = $('.answer', msg);
   const txt = el ? el.innerText.trim() : '';
   if(txt) dsSpeak(txt.slice(0, 1200));
@@ -3103,7 +3129,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
 
         <div class="set__grp">关于</div>
         <div class="set__card">
-          <button class="set__row" data-go="update"><svg class="icon"><use href="#i-info"/></svg><span class="lbl">检查更新</span><span class="val" id="valVer">3.27 (47)</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
+          <button class="set__row" data-go="update"><svg class="icon"><use href="#i-info"/></svg><span class="lbl">检查更新</span><span class="val" id="valVer">3.28 (48)</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
           <button class="set__row" data-go="terms"><svg class="icon"><use href="#i-doc"/></svg><span class="lbl">服务协议</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
         </div>
 
@@ -3316,12 +3342,12 @@ select.set__inp{appearance:none;background:transparent;border:0}
       <header class="set__hd"><button class="set__back" data-back><svg class="icon"><use href="#i-chev-right"/></svg></button>检查更新</header>
       <div class="set__body">
         <div class="set__card" style="padding:18px 16px">
-          <div style="font-size:16px;font-weight:600" id="updVer">DeepSeek(local) 3.27 (47)</div>
+          <div style="font-size:16px;font-weight:600" id="updVer">DeepSeek(local) 3.28 (48)</div>
           <div class="set__hint" style="padding:8px 0 0">本地构建，不走应用商店，也没有更新服务器。你手上的版本号就是运行中的真实版本，新版本由开发者直接发安装包给你。</div>
         </div>
         <div class="set__card" style="margin-top:14px;padding:16px">
           <div style="font-size:16px;font-weight:600;margin-bottom:8px">本版更新</div>
-          <div class="set__hint" style="line-height:1.8">3.27：稳定性与体验优化——模型下载支持断点续传（断网后保留 .part 下次续下）并在下载/导入前检查剩余空间；ttsInit 改为后台加载，不再卡界面；会话存储配额不足时自动瘦身并提示，不再静默丢数据；流式输出节流重排；历史按字符预算裁剪上下文；知识库可看命中片段、调引用阈值、按文档删除；联网搜索支持自定义搜索接口并展示可点击的来源；导出改为完整备份（会话/知识库/设置/统计）并可保存到「下载/DeepSeekLocal」或再导入恢复；外部链接改由系统浏览器打开；关闭 WebView 的本地文件访问。3.26：全面排查修复——消息朗读按钮可真正停止本地语音；本地朗读遵循语速设置；相册选图与网页文件选择请求码冲突修复；「文件」可把 txt / md / csv / json 作为对话附件发送；置顶对话、重命名、对话信息、分享、退出登录全部可用；版本号改为读取 APK 真实版本。历史 3.21：模型目录固定，重启后不再重复下载；3.22：下载与加载拆分为独立按钮。3.16：aishell3 174 个音色按官方属性命名（性别/年龄组/口音 + 实测音高）。3.6：内置 aishell3 中文神经语音，全离线。</div>
+          <div class="set__hint" style="line-height:1.8">3.28：复刻原版「深度搜索」——打开智能搜索后，先由模型决定搜索关键词（多条、多角度），联网拿到搜索结果后由模型挑选值得读的网页并抓取正文，再综合作答；过程以思考块样式实时展示（思考要点 +「搜索到 N 个网页」/「已浏览 M 个页面」+ 站点图标行）；回答里的 [n] 引用角标可点击直达原文，末尾附来源列表。新增「语音通话」：顶栏电话按钮进入全屏通话页（发光球 + 正在聆听 / 正在思考 / 正在回答），支持语音提问→模型作答→朗读→继续聆听的循环，麦克风可暂停/打断，可挂断，也可点「文」用文字提问；右上角设置里选择朗读音色（3 个本地 aishell3 音色 + 系统音色）、切换智能搜索。3.27：稳定性与体验优化——模型下载支持断点续传（断网后保留 .part 下次续下）并在下载/导入前检查剩余空间；ttsInit 改为后台加载，不再卡界面；会话存储配额不足时自动瘦身并提示，不再静默丢数据；流式输出节流重排；历史按字符预算裁剪上下文；知识库可看命中片段、调引用阈值、按文档删除；联网搜索支持自定义搜索接口并展示可点击的来源；导出改为完整备份（会话/知识库/设置/统计）并可保存到「下载/DeepSeekLocal」或再导入恢复；外部链接改由系统浏览器打开；关闭 WebView 的本地文件访问。3.26：全面排查修复——消息朗读按钮可真正停止本地语音；本地朗读遵循语速设置；相册选图与网页文件选择请求码冲突修复；「文件」可把 txt / md / csv / json 作为对话附件发送；置顶对话、重命名、对话信息、分享、退出登录全部可用；版本号改为读取 APK 真实版本。历史 3.21：模型目录固定，重启后不再重复下载；3.22：下载与加载拆分为独立按钮。3.16：aishell3 174 个音色按官方属性命名（性别/年龄组/口音 + 实测音高）。3.6：内置 aishell3 中文神经语音，全离线。</div>
         </div>
       </div>
     </section>
@@ -3433,7 +3459,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
     root.classList.add('show'); root.setAttribute('aria-hidden','false');
     stack = ['main']; show('main'); applyFont(); applyTheme();
     document.getElementById('app').classList.remove('sidebar-open');
-    let __ver = '3.27 (47)';
+    let __ver = '3.28 (48)';
     try{ if(typeof NATIVE !== 'undefined' && NATIVE && NATIVE.appVer){ const v = NATIVE.appVer(); if(v) __ver = v; } }catch(e){}
     el('valVer').textContent = __ver;
     el('updVer').textContent = 'DeepSeek(local) ' + __ver;
@@ -3839,7 +3865,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
     if(!SET.collapse) return;
     const msg = ev.detail && ev.detail.msg; if(!msg) return;
     const think = msg.querySelector && msg.querySelector('.think');
-    if(think && think.classList.contains('open')) setTimeout(() => think.classList.remove('open'), 400);
+    if(think && think.classList.contains('open') && !think.__trace) setTimeout(() => think.classList.remove('open'), 400);   // 3.28：深度搜索过程块默认保持展开
   });
 
   applyTheme(); applyFont();
@@ -3940,10 +3966,11 @@ select.set__inp{appearance:none;background:transparent;border:0}
     }catch(e){}
     return out;
   }
-  async function webSearch(q, k){
+  async function webSearchItems(q, k, opt){
+    opt = opt || {};
     k = k || 5;
-    if(Date.now() < searchBackoffUntil) return '';
-    try{ if(typeof navigator !== 'undefined' && navigator.onLine === false) return ''; }catch(e){}
+    if(!opt.noBackoff && Date.now() < searchBackoffUntil) return [];
+    try{ if(typeof navigator !== 'undefined' && navigator.onLine === false) return []; }catch(e){}
     const tryOne = async (fn, ms) => { try{ return await withTimeout(fn(), ms || 6000); }catch(e){ return null; } };
     let items = [];
     // 0) 自定义搜索接口（设置→API 接入→搜索 URL）：{q} 占位；RSS / DuckDuckGo HTML / JSON 都能解析
@@ -3967,15 +3994,356 @@ select.set__inp{appearance:none;background:transparent;border:0}
       const r = await tryOne(() => httpGet('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), {}));
       if(r && r.status === 200 && r.text) items = parseDdg(r.text, k);
     }
+    if(items.length) return items;
+    if(!opt.noBackoff) searchBackoffUntil = Date.now() + 60000;
+    return [];
+  }
+  async function webSearch(q, k){
+    const items = await webSearchItems(q, k, {});
     if(items.length){
       window.__dsPendingSources = items.map(x => ({ t: x.t, u: x.u }));   // 回答结束后渲染成可点击的来源
       const out = items.map((x, i) => '[' + (i + 1) + '] ' + x.t + '\n' + x.d + (x.u ? '\n' + x.u : '')).join('\n\n').trim();
       if(out) return out;
     }
     // 都失败：暂停 60 秒再试，避免没网时每条消息都等超时
-    searchBackoffUntil = Date.now() + 60000;
     try{ toast('联网搜索暂时不可用（可能没网），本次直接回答'); }catch(e){}
     return '';
+  }
+
+  /* ====================== 3.28 深度搜索 Agent（原版搜索样式） ======================
+     流程：① 模型决定搜索关键词(JSON) → ② 多路搜索汇总去重 → ③ 模型从标题+摘要里挑要读的网页(JSON)
+          → ④ 抓取网页正文抽文本 → ⑤ 带编号资料交给回答模型，回答里用 [n] 角标引用，可点击打开原文 */
+  function dsNowStr(){
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+      + ' 星期' + '日一二三四五六'[d.getDay()] + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+  function dsCanLLM(){ return !!((LM.ready && LM.nativePort) || (API.key && API.base)); }
+  async function dsQuick(messages, maxTokens, temperature, timeoutMs){
+    const payload = { messages: messages, max_tokens: maxTokens || 320, temperature: temperature == null ? 0.2 : temperature, stream: false };
+    if(LM.ready && LM.nativePort){
+      try{
+        const cur = LM_MODELS.find(mm => mm.file === LM.modelName || mm.id === LM.modelId) || {};
+        const body = Object.assign({}, payload, cur.think ? { chat_template_kwargs: { enable_thinking: false } } : {});
+        const ctrl = new AbortController();
+        const tm = setTimeout(() => { try{ ctrl.abort(); }catch(e){} }, timeoutMs || 30000);
+        try{
+          const r = await fetch('http://127.0.0.1:' + LM.nativePort + '/v1/chat/completions', { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body), signal: ctrl.signal });
+          clearTimeout(tm);
+          if(r.ok){
+            const j = await r.json();
+            const c = String((j.choices && j.choices[0] && (j.choices[0].message || {}).content) || '').trim();
+            if(c) return c;
+          }
+        }catch(e){ clearTimeout(tm); }
+      }catch(e){}
+    }
+    try{
+      if(API.key && API.base){
+        const base = API.base.replace(/\/+$/, '');
+        const url = /\/chat\/completions$/.test(base) ? base : base + '/chat/completions';
+        const res = await httpPost(url, { 'Content-Type':'application/json', 'Authorization':'Bearer ' + API.key }, JSON.stringify(Object.assign({ model: API.model }, payload)));
+        if(res && res.status === 200){
+          const j = JSON.parse(res.text || '{}');
+          return String((j.choices && j.choices[0] && (j.choices[0].message || {}).content) || '').trim();
+        }
+      }
+    }catch(e){}
+    return '';
+  }
+  function dsJson(txt){
+    if(!txt) return null;
+    let t = String(txt).replace(/```[a-zA-Z]*\s*/g, '').replace(/```/g, '').trim();
+    const a = t.indexOf('{'), b = t.lastIndexOf('}');
+    if(a >= 0 && b > a){
+      try{ return JSON.parse(t.slice(a, b + 1)); }catch(e){}
+    }
+    const m = t.match(/"queries"\s*:\s*\[([\s\S]*?)\]/);
+    if(m){
+      const qs = [];
+      m[1].replace(/"([^"]{2,60})"/g, (_, x) => { qs.push(x); return ''; });
+      if(qs.length) return { queries: qs };
+    }
+    const m2 = t.match(/"pick"\s*:\s*\[([\s\S]*?)\]/);
+    if(m2){
+      const ps = [];
+      m2[1].replace(/(\d+)/g, (_, x) => { ps.push(parseInt(x, 10)); return ''; });
+      return { pick: ps };
+    }
+    return null;
+  }
+  function dsHost(u){ try{ return new URL(u).hostname.replace(/^www\./, ''); }catch(e){ return ''; } }
+  function dsDomainList(items, n){
+    const out = [], seen = {};
+    (items || []).forEach(x => { const h = dsHost(x && x.u); if(h && !seen[h]){ seen[h] = 1; out.push(h); } });
+    return out.slice(0, n || 5);
+  }
+  function dsExtract(html){
+    let title = '';
+    try{
+      const tm = String(html).match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      if(tm) title = tm[1];
+    }catch(e){}
+    let h = String(html || '');
+    h = h.replace(/<!--[\s\S]*?-->/g, ' ')
+         .replace(/<(script|style|noscript|svg|template|iframe|head|nav|footer|aside|form|select|button)\b[\s\S]*?<\/\1>/gi, ' ');
+    let body = '';
+    const cand = h.match(/<(article|main)\b[^>]*>([\s\S]*?)<\/\1>/i);
+    body = cand ? cand[2] : h;
+    body = body.replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article)\b[^>]*>/gi, '\n')
+               .replace(/<[^>]+>/g, ' ');
+    const ent = { amp:'&', lt:'<', gt:'>', quot:'"', '#39':"'", nbsp:' ', ldquo:'“', rdquo:'”', lsquo:'‘', rsquo:'’', hellip:'…', mdash:'—', ndash:'–', middot:'·', copy:'©' };
+    body = body.replace(/&(#x?[0-9a-fA-F]+|[a-z]+);/g, (m0, k) => {
+      if(ent[k]) return ent[k];
+      if(k.charAt(0) === '#'){
+        const code = (k.charAt(1) === 'x' || k.charAt(1) === 'X') ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
+        if(code > 32 && code < 65536) return String.fromCharCode(code);
+      }
+      return ' ';
+    });
+    const lines = body.split(/\n+/).map(x => x.replace(/[ \t\u00a0]+/g, ' ').trim()).filter(x => x.length > 1);
+    // 太碎的行（导航/菜单）丢掉：只保留 >= 12 字的行 + 把它们拼回段落
+    const keep = [];
+    let cur = '';
+    lines.forEach(x => {
+      if(x.length < 12){ if(cur){ keep.push(cur); cur = ''; } return; }
+      cur = cur ? (cur + (cur.length > 60 ? '\n' : ' ') + x) : x;
+      if(cur.length > 400){ keep.push(cur); cur = ''; }
+    });
+    if(cur) keep.push(cur);
+    let text = keep.join('\n');
+    if(text.length < 80) text = lines.join(' ');
+    return { title: title.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim(), text: text };
+  }
+  async function dsFetchPage(url){
+    try{
+      const r = await withTimeout(httpGet(url, {}), 10000);
+      if(!r || r.status < 200 || r.status >= 400 || !r.text) return null;
+      const head = r.text.slice(0, 800).toLowerCase();
+      if(head.indexOf('<html') < 0 && head.indexOf('<!doctype') < 0 && head.indexOf('<body') < 0) return null;
+      const ex = dsExtract(r.text);
+      if(!ex.text || ex.text.length < 80) return null;
+      return { title: ex.title, text: ex.text.length > 2600 ? ex.text.slice(0, 2600) : ex.text };
+    }catch(e){ return null; }
+  }
+
+  /* 把最终回答里的 [n] 角标变成可点击引用 */
+  function dsApplyCitations(root, sources){
+    try{
+      if(!root || !sources || !sources.length) return;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null, false);
+      const nodes = [];
+      let n;
+      while((n = walker.nextNode())) nodes.push(n);
+      nodes.forEach(tn => {
+        if(!tn.nodeValue || tn.nodeValue.indexOf('[') < 0) return;
+        const p = tn.parentNode;
+        if(!p) return;
+        const tag = (p.nodeName || '').toUpperCase();
+        if(tag === 'PRE' || tag === 'CODE' || tag === 'A' || tag === 'SUP' || tag === 'SCRIPT' || tag === 'STYLE') return;
+        if(p.closest && p.closest('.code, pre, code, a, sup')) return;
+        const txt = tn.nodeValue;
+        const re = /\[(\d{1,2})\]/g;
+        let m, last = 0, html = '', hit = false;
+        while((m = re.exec(txt))){
+          const idx = parseInt(m[1], 10);
+          if(idx < 1 || idx > sources.length || idx > 99) continue;
+          hit = true;
+          html += escH(txt.slice(last, m.index));
+          const src = sources[idx - 1] || {};
+          html += '<sup class="cite"><a href="' + escH(src.u || '#') + '" target="_blank" rel="noopener">' + idx + '</a></sup>';
+          last = m.index + m[0].length;
+        }
+        if(!hit) return;
+        html += escH(txt.slice(last));
+        const span = document.createElement('span');
+        span.innerHTML = html;
+        p.replaceChild(span, tn);
+      });
+    }catch(e){}
+  }
+  window.dsApplyCitations = dsApplyCitations;
+
+  /* —— 过程块（思考块样式）：正在深入搜索… → 要点 + 「搜索到 N 个网页」+ favicon 行 + 「已浏览 M 个页面」 —— */
+  function dsFavColor(h){
+    let x = 0; for(let i = 0; i < h.length; i++) x = (x * 31 + h.charCodeAt(i)) >>> 0;
+    return 'hsl(' + (x % 360) + ',62%,52%)';
+  }
+  function dsFavFallback(el){
+    if(!el || el.getAttribute('data-fb')) return;
+    el.setAttribute('data-fb', '1');
+    const h = el.getAttribute('data-h') || '?';
+    el.classList.add('fav--l');
+    el.style.background = dsFavColor(h);
+    el.innerHTML = '<span>' + escH(h.charAt(0) || '?') + '</span>';
+  }
+  function dsTraceScroll(trace){
+    try{ if(typeof scrollBottom === 'function') scrollBottom(); }catch(e){}
+  }
+  window.dsTraceRender = function(thinkEl, trace){
+    thinkEl.__trace = trace;
+    thinkEl.style.display = 'block';
+    thinkEl.classList.add('open', 'trace-on');
+    thinkEl.innerHTML = '<div class="think__head">'
+      + '<svg class="i-think"><use href="#i-think"/></svg>'
+      + '<span class="think__label">正在深入搜索…</span>'
+      + '<svg class="think__chev"><use href="#i-chev-down"/></svg></div>'
+      + '<div class="think__bd trace"></div>';
+    trace.el = $('.trace', thinkEl);
+    trace.labelEl = $('.think__label', thinkEl);
+    trace.rows = {};
+    trace.t0 = performance.now();
+    const hd = $('.think__head', thinkEl);
+    if(hd && !thinkEl.__hooked){ thinkEl.__hooked = true; hd.addEventListener('click', () => thinkEl.classList.toggle('open')); }
+  };
+  window.dsTracePhase = function(trace, text){
+    try{ if(trace && trace.labelEl && !trace.done) trace.labelEl.textContent = text; }catch(e){}
+  };
+  window.dsTraceSay = function(trace, text){
+    try{
+      if(!trace || !trace.el || !text) return;
+      const p = document.createElement('p');
+      p.className = 'tstep';
+      p.textContent = text;
+      trace.el.appendChild(p);
+      dsTraceScroll(trace);
+    }catch(e){}
+  };
+  window.dsTraceFail = function(trace, msg){
+    try{
+      if(!trace || !trace.el) return;
+      const p = document.createElement('p');
+      p.className = 'tstep tstep--err';
+      p.textContent = msg;
+      trace.el.appendChild(p);
+    }catch(e){}
+  };
+  window.dsTraceRow = function(trace, kind, n, domains){
+    try{
+      if(!trace || !trace.el) return;
+      let row = trace.rows[kind];
+      const isNew = !row;
+      if(isNew){
+        row = document.createElement('div');
+        row.className = 'srow';
+        row.setAttribute('data-kind', kind);
+        trace.rows[kind] = row;
+        trace.el.appendChild(row);
+      }
+      const label = kind === 'search' ? ('搜索到 ' + n + ' 个网页') : ('已浏览 ' + n + ' 个页面');
+      const icon = kind === 'search' ? 'i-search' : 'i-doc';
+      const favs = (domains || []).map(h => '<span class="fav" data-h="' + escH(h) + '" title="' + escH(h) + '"><img loading="lazy" referrerpolicy="no-referrer" alt="" src="https://icons.duckduckgo.com/ip3/' + encodeURIComponent(h) + '.ico"></span>').join('');
+      row.innerHTML = '<svg class="icon srow__i"><use href="#' + icon + '"/></svg><span class="srow__t">' + label + '</span><span class="favs">' + favs + '</span>';
+      Array.prototype.forEach.call(row.querySelectorAll('.fav img'), img => {
+        img.addEventListener('error', () => dsFavFallback(img.parentNode));
+        if(img.complete && img.naturalWidth === 0 && img.getAttribute('src')) dsFavFallback(img.parentNode);
+        setTimeout(() => { try{ if(img.isConnected && !img.naturalWidth) dsFavFallback(img.parentNode); }catch(e){} }, 2600);   // 慢网/被墙兜底
+      });
+      dsTraceScroll(trace);
+    }catch(e){}
+  };
+  window.dsTraceFinish = function(trace){
+    try{
+      if(!trace) return;
+      const secs = Math.max(1, Math.round((performance.now() - (trace.t0 || performance.now())) / 1000));
+      trace.done = true;
+      trace.secs = secs;
+      if(trace.labelEl) trace.labelEl.textContent = '已深度搜索（用时 ' + secs + ' 秒）';
+    }catch(e){}
+  };
+
+  async function dsDeepSearch(q, ui){
+    // —— 第 1 步：模型决定搜索关键词 ——
+    ui.phase('正在深入搜索…');
+    const sys1 = '你是 DeepSeek 的联网搜索助手，负责规划搜索。今天是 ' + dsNowStr() + '。'
+      + '请阅读用户问题，先想清楚用户想了解什么、需要联网查什么，再从不同角度给出搜索关键词。'
+      + '只输出一个 JSON 对象，不要 markdown 代码块、不要任何解释，格式：'
+      + '{"thought":"用简体中文写 1～2 句你的想法：用户想了解什么、为什么要搜、准备从哪几个方面搜","queries":["关键词1","关键词2","关键词3"]}。'
+      + '要求：queries 给 2～4 条；每条是搜索引擎常用的短关键词（保留关键实体以及年份等限定词），不要写整句问话，每条不超过 24 个字；'
+      + '如果问题完全不需要联网（纯计算、闲聊、让你直接创作等），queries 返回空数组 []。';
+    const a1 = await dsQuick([{ role:'system', content: sys1 }, { role:'user', content: q }], 320, 0.3, 30000);
+    if(!a1) return null;               // 规划调用不可用：退回旧版单查询搜索
+    const j1 = dsJson(a1);
+    let queries = (j1 && Array.isArray(j1.queries)) ? j1.queries.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 40)).slice(0, 4) : null;
+    let thought1 = j1 && j1.thought ? String(j1.thought).trim() : '';
+    if(!queries) queries = [q.slice(0, 40)];       // 模型没按 JSON 答：把问题本身当关键词兜底
+    if(!thought1){
+      thought1 = queries.length
+        ? ('用户想了解「' + q.slice(0, 30) + '」。为了拿到最新、准确的资料，我将同时进行多项搜索，覆盖不同角度。')
+        : ('这个问题不太需要联网检索，我直接作答。');
+    }
+    ui.say(thought1);
+    if(!queries.length) return { handled: true, aug: q, sysNote: '', sources: [] };
+
+    // —— 第 2 步：多路搜索 + 去重 ——
+    ui.phase('正在联网搜索…');
+    ui.run('search', 0, []);
+    const packs = await Promise.all(queries.map(qq => withTimeout(webSearchItems(qq, 6, { noBackoff: true }), 9000).catch(() => [])));
+    const seen = {}, items = [];
+    packs.forEach(arr => (arr || []).forEach(x => {
+      if(!x || !x.u) return;
+      const key = String(x.u).replace(/#.*$/, '').replace(/\/$/, '');
+      if(seen[key]) return; seen[key] = 1;
+      items.push({ t: String(x.t || '').trim() || x.u, d: String(x.d || '').trim(), u: String(x.u).trim() });
+    }));
+    const total = items.length;
+    if(!total){
+      searchBackoffUntil = Date.now() + 60000;
+      ui.fail('联网搜索暂时不可用（可能没网），改为直接回答');
+      return { handled: true, aug: q, sysNote: '', sources: [] };
+    }
+    ui.run('search', total, dsDomainList(items, 5));
+
+    // —— 第 3 步：模型从搜索结果里挑要读的文章 ——
+    ui.phase('正在筛选要阅读的网页…');
+    const top = items.slice(0, 14);
+    const listForPrompt = top.map((x, i) => '[' + (i + 1) + '] ' + x.t + '\n摘要：' + (x.d || '（无）').slice(0, 140) + '\n网址：' + x.u).join('\n\n');
+    const sys2 = '你是 DeepSeek 的网页阅读助手。下面是从搜索引擎得到的候选结果，编号从 [1] 开始。'
+      + '请判断哪些网页最值得打开精读（信息量最大、最权威、最贴近用户问题），最多挑 5 个，按价值从高到低排列；如果没有值得读的就返回空数组。'
+      + '只输出一个 JSON 对象，不要 markdown 代码块、不要解释，格式：{"thought":"用简体中文写 1～2 句：你打算读哪几个页面、重点关注什么","pick":[编号,编号]}';
+    const a2 = await dsQuick([{ role:'system', content: sys2 }, { role:'user', content: '【用户问题】' + q + '\n\n【候选搜索结果】\n' + listForPrompt }], 260, 0.2, 30000);
+    const j2 = dsJson(a2 || '');
+    let picks = (j2 && Array.isArray(j2.pick)) ? j2.pick.map(v => parseInt(v, 10)).filter(v => v >= 1 && v <= top.length) : null;
+    if(picks === null) picks = top.slice(0, Math.min(3, top.length)).map((_, i) => i + 1);   // 没给出可解析的 JSON：兜底读前 3 篇
+    picks = picks.filter((v, i, a) => a.indexOf(v) === i).slice(0, 5);
+    let thought2 = j2 && j2.thought ? String(j2.thought).trim() : '';
+    if(!thought2){
+      thought2 = picks.length
+        ? ('搜索到了关于「' + q.slice(0, 24) + '」的 ' + total + ' 个网页，我将打开其中 ' + picks.length + ' 个最有价值的，精读正文后综合作答。')
+        : ('搜索到了关于「' + q.slice(0, 24) + '」的 ' + total + ' 个网页，摘要信息已经够用，不需要再逐个打开。');
+    }
+    ui.say(thought2);
+
+    // —— 第 4 步：抓取选中的网页正文 ——
+    ui.phase('正在阅读网页正文…');
+    ui.run('read', 0, []);
+    const opened = [];
+    if(picks.length){
+      const pages = await Promise.all(picks.map(n => dsFetchPage(top[n - 1].u)));
+      picks.forEach((n, i) => {
+        const pg = pages[i];
+        if(pg && pg.text && pg.text.length >= 80){
+          opened.push({ t: top[n - 1].t || pg.title, u: top[n - 1].u, d: top[n - 1].d, text: pg.text, title2: pg.title || '' });
+        }
+      });
+    }
+    const useItems = opened.length ? opened : items.slice(0, Math.min(6, items.length));
+    const readCount = opened.length;
+    ui.run('read', readCount, dsDomainList(useItems, 5));
+    if(picks.length && !readCount) ui.say('这些网页没能成功打开（可能被站点拦截或需要脚本渲染），改用搜索摘要来回答。');
+
+    // —— 第 5 步：整理带编号的资料 ——
+    ui.phase('正在整理资料…');
+    const sources = useItems.map(x => ({ t: x.t || x.title2 || x.u, u: x.u }));
+    const fmtPage = (x, i) => {
+      const head = '[' + (i + 1) + '] ' + (x.t || x.title2 || x.u) + '\n来源：' + x.u;
+      return x.text ? (head + '\n正文摘录：\n' + x.text) : (head + '\n摘要：' + (x.d || '（无）'));
+    };
+    const aug = '【联网搜索资料】（编号即引用角标；资料摘自网页，可能夹带无关内容）\n' + useItems.map(fmtPage).join('\n\n') + '\n\n【用户问题】' + q;
+    const sysNote = '\n\n作答要求：上面的【联网搜索资料】是你通过联网搜索并阅读网页得到的。请优先依据这些资料回答用户问题，综合多篇资料而不是只复述某一篇；'
+      + '每一处用到资料的内容，请在相应句子末尾标上对应的引用编号，如 [1]、[2][3]；不要虚构编号，也不要在资料没有支撑的内容后面标编号；'
+      + '资料不足以回答的部分请直接说明，不要编造。正文里不要写「根据资料」「根据搜索结果」之类的套话，直接、清晰、简洁地作答。';
+    return { handled: true, aug: aug, sysNote: sysNote, sources: sources, opened: readCount, total: total };
   }
 
   /* ---------- 内置词向量（离线、确定性） ---------- */
@@ -4148,16 +4516,55 @@ select.set__inp{appearance:none;background:transparent;border:0}
       let aug = q;
       let sysNote = '';
       window.__dsPendingSources = null;
+      let preMsg = null, trace = null;
+      let deep = dsCanLLM() && !!LM.ready;       // 只有本地引擎/API 真的在跑时才走高阶深度搜索
       try{
         const cur = LM_MODELS.find(m => m.file === LM.modelName || m.id === LM.modelId) || {};
         const canNative = !!cur.think;
         if(state.think && THINK.mode !== 'off' && (THINK.mode === 'plan' || (THINK.mode === 'auto' && !canNative))){
-          const plan = await planFor(q);
-          if(plan && plan.length > 8){ window.__DS_PLAN = plan; }
+          if(!(state.search && deep)){        // 深度搜索时，规划由搜索步骤本身承担，不再额外跑两段式计划
+            const plan = await planFor(q);
+            if(plan && plan.length > 8){ window.__DS_PLAN = plan; }
+          }
         }
       }catch(e){}
       try{
-        if(state.search){
+        if(state.search && deep){
+          // 先放一个空的助手消息，把「思考/搜索过程」实时画进它的 .think 里，再交给 streamLocal 接着生成答案
+          preMsg = addAssistant();
+          trace = {};
+          window.__dsPreMsg = preMsg;
+          window.dsTraceRender($('.think', preMsg), trace);
+          let ds = null;
+          try{
+            ds = await dsDeepSearch(q, {
+              say: function(t){ window.dsTraceSay(trace, t); },
+              run: function(k, n, dom){ window.dsTraceRow(trace, k, n, dom); },
+              phase: function(t){ window.dsTracePhase(trace, t); },
+              fail: function(m){ window.dsTraceFail(trace, m); }
+            });
+          }catch(e){ ds = null; }
+          if(!ds){
+            // 规划调用失败：退回旧版单查询搜索，复用已建好的消息
+            const web = await webSearch(q, 5);
+            if(web){
+              aug = '【联网搜索结果】\n' + web + '\n\n【用户问题】' + q;
+              sysNote = '\n\n以下是本次联网搜索到的资料，请结合资料作答，引用时用 [1][2] 这样的编号标在句末；与问题无关的条目请忽略，资料不足时直接说明。';
+              const s0 = window.__dsPendingSources || [];
+              window.dsTraceSay(trace, '已直接搜索「' + q.slice(0, 26) + '」，拿到若干摘要，先据此作答。');
+              window.dsTraceRow(trace, 'search', s0.length, dsDomainList(s0, 5));
+              trace.sources = s0;
+            }else{
+              window.dsTraceSay(trace, '联网搜索暂时不可用，改为直接回答。');
+              trace.sources = [];
+            }
+          }else{
+            aug = ds.aug; sysNote = ds.sysNote || '';
+            trace.sources = ds.sources || [];
+          }
+          window.dsTraceFinish(trace);
+          if(trace.sources.length) window.__dsPendingSources = trace.sources.map(x => ({ t: x.t, u: x.u }));
+        }else if(state.search){
           const web = await webSearch(q, 5);
           if(web){
             aug = '【联网搜索结果】\n' + web + '\n\n【用户问题】' + q;
@@ -4494,5 +4901,407 @@ select.set__inp{appearance:none;background:transparent;border:0}
 .kbview__it{padding:7px 9px;margin:5px 0;border-radius:8px;background:rgba(127,127,127,.08);font-size:12.5px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
 html[data-theme="dark"] .srclist,html[data-theme="dark"] .kbview__it{background:rgba(255,255,255,.07)}
 </style>
+
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true" focusable="false"><defs>
+  <symbol id="i-phone24" viewBox="0 0 24 24" fill="none"><path d="M6.6 3.8l2.2-.5c.5-.1 1 .2 1.2.7l1.3 3c.2.4.1.9-.2 1.3L9.6 9.8c1 2 2.6 3.6 4.6 4.6l1.5-1.5c.4-.3.9-.4 1.3-.2l3 1.3c.5.2.8.7.7 1.2l-.5 2.2c-.1.6-.6 1-1.2 1C10.6 18.4 5.6 13.4 5.6 5c0-.6.4-1.1 1-1.2z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+  <symbol id="i-mic24" viewBox="0 0 24 24" fill="none"><rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.6"/><path d="M5.5 11.5a6.5 6.5 0 0013 0M12 18v3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-hang24" viewBox="0 0 24 24" fill="currentColor"><path d="M3.2 15.1c5-3.8 12.6-3.8 17.6 0 .7.5.9 1.5.4 2.2l-1.3 1.8c-.5.6-1.3.9-2 .6l-2.8-1.1c-.6-.2-1-.8-1-1.4v-1.2c-1.4-.4-2.8-.4-4.2 0v1.2c0 .6-.4 1.2-1 1.4l-2.8 1.1c-.7.3-1.5 0-2-.6l-1.3-1.8c-.5-.7-.3-1.7.4-2.2z"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24" fill="none"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.8v4.4M9 14.8v4.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="15" cy="7" r="1.9" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="17" r="1.9" stroke="currentColor" stroke-width="1.6"/></symbol>
+</defs></svg>
+
+<div class="call" id="call" aria-hidden="true">
+  <div class="call__hd">
+    <div><div class="call__title" id="callTitle">新对话</div><div class="call__sub" id="callTimer">通话中 00:00</div></div>
+    <button class="call__cfg" id="callCfg" aria-label="通话设置"><svg class="icon"><use href="#i-sliders"/></svg></button>
+  </div>
+  <div class="call__stage">
+    <div class="orb" id="callOrb" data-state="idle"><i></i></div>
+    <div class="call__state" id="callState" data-st="listening"><span class="call__dots"><span></span><span></span><span></span></span><span id="callStateTxt">正在聆听</span></div>
+    <div class="call__subs" id="callSubs"></div>
+  </div>
+  <div class="call__ctl">
+    <button class="cbtn" id="callMic" aria-label="麦克风"><svg class="icon"><use href="#i-mic24"/></svg></button>
+    <button class="cbtn cbtn--hang" id="callHang" aria-label="挂断"><svg class="icon"><use href="#i-hang24"/></svg></button>
+    <button class="cbtn cbtn--txt" id="callTxt" aria-label="文字输入">文</button>
+  </div>
+  <div class="call__type" id="callType"><input id="callInput" type="text" placeholder="输入文字，通话中直接提问" autocomplete="off"><button id="callSend">发送</button></div>
+  <div class="call__tip">回答由 AI 生成，仅供参考</div>
+  <div class="callsheet" id="callSheet">
+    <div class="callsheet__panel">
+      <div class="cs__h">朗读音色</div>
+      <div class="cs__orbwrap"><div class="cs__orb" id="csOrb"><i></i></div></div>
+      <div class="cs__name" id="csName">云雀</div>
+      <div class="cs__desc" id="csDesc">清亮女声</div>
+      <div class="cs__dots" id="csDots"></div>
+      <div class="cs__h cs__h2">回答设置</div>
+      <div class="cs__row"><span><svg class="icon"><use href="#i-globe"/></svg>智能搜索</span><button class="set__toggle" id="csSearch" aria-label="智能搜索"></button></div>
+      <button class="cs__ok" id="csOk">确认</button>
+    </div>
+  </div>
+</div>
+
+<style id="ds28-css">
+/* ===== 3.28：深度搜索过程块 + [n] 引用角标 ===== */
+.think.trace-on .think__bd.trace{padding:2px 0 4px 0}
+.think.trace-on:not(.open) .think__bd.trace{display:none}
+.think.trace-on .think__bd.trace+.think__body{display:none}
+.think.trace-on.open .think__bd.trace+.think__body{display:block}
+.trace .tstep{position:relative;margin:0 0 6px;padding-left:16px;font-size:13.5px;line-height:1.75;color:var(--text-2,rgba(15,23,42,.72));word-break:break-word}
+.trace .tstep::before{content:"";position:absolute;left:3px;top:.72em;width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.55}
+.trace .tstep--err{color:#c2410c}
+.srow{display:flex;align-items:center;gap:7px;margin:2px 0 8px;padding-left:2px;font-size:13px;line-height:1.5;color:var(--text-3,rgba(15,23,42,.55))}
+.srow__i{width:15px;height:15px;flex:none;opacity:.85}
+.srow__t{flex:none}
+.srow .favs{display:inline-flex;align-items:center;gap:3px;margin-left:2px;min-width:0}
+.srow .fav{width:16px;height:16px;border-radius:50%;overflow:hidden;display:inline-flex;align-items:center;justify-content:center;flex:none;background:#e5e7eb;font-size:9px;font-weight:700;color:#fff;line-height:1}
+.srow .fav img{width:100%;height:100%;display:block;object-fit:cover}
+.srow .fav--l span{text-transform:uppercase}
+.answer sup.cite{font-size:.66em;line-height:0;vertical-align:super;margin:0 1.5px;white-space:nowrap}
+.answer sup.cite a{display:inline-block;padding:1px 4px;border-radius:6px;background:rgba(77,107,254,.10);color:#4d6bfe;text-decoration:none;font-weight:600;font-size:1em}
+.answer sup.cite a:active{background:rgba(77,107,254,.22)}
+html[data-theme="dark"] .trace .tstep{color:rgba(226,232,240,.78)}
+html[data-theme="dark"] .srow{color:rgba(226,232,240,.55)}
+html[data-theme="dark"] .srow .fav{background:#334155}
+html[data-theme="dark"] .answer sup.cite a{background:rgba(110,138,255,.18);color:#93a8ff}
+
+/* ===== 3.28：语音通话全屏页 ===== */
+.call{position:fixed;inset:0;z-index:120;display:none;flex-direction:column;background:linear-gradient(180deg,#f5f7fb 0%,#eef2fa 55%,#e8edf7 100%);color:#111827;font-family:inherit;-webkit-tap-highlight-color:transparent}
+.call.show{display:flex}
+html[data-theme="dark"] .call{background:linear-gradient(180deg,#10151f 0%,#0c1018 100%);color:#e5e7eb}
+.call__hd{display:flex;align-items:flex-start;justify-content:space-between;padding:calc(18px + env(safe-area-inset-top,0px)) 16px 6px 22px}
+.call__title{font-size:19px;font-weight:700;letter-spacing:.2px}
+.call__sub{margin-top:3px;font-size:13px;opacity:.58}
+.call__cfg{width:40px;height:40px;border:0;border-radius:50%;background:transparent;color:inherit;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.call__cfg .icon{width:24px;height:24px}
+.call__stage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 24px;min-height:0;position:relative}
+.orb{position:relative;width:min(60vw,300px);aspect-ratio:1/1;border-radius:50%;flex:none;
+  background:radial-gradient(circle at 34% 30%,#ffffff 0%,#e8f1ff 12%,#a9c8fb 34%,#6f9ef5 58%,#4d7ee8 78%,#3f6fd8 100%);
+  box-shadow:0 0 0 10px rgba(255,255,255,.55),0 0 60px 18px rgba(110,158,246,.45),inset 0 -18px 40px rgba(40,80,180,.35);
+  overflow:hidden;transition:box-shadow .5s,transform .5s}
+.orb::before,.orb::after{content:"";position:absolute;inset:-12%;border-radius:46% 54% 58% 42%/44% 46% 54% 56%;
+  background:radial-gradient(circle at 50% 42%,rgba(255,255,255,.95) 0%,rgba(255,255,255,.55) 16%,rgba(190,214,255,.25) 34%,rgba(190,214,255,0) 58%);
+  mix-blend-mode:screen;animation:orbSpin 9s linear infinite}
+.orb::after{inset:-6%;border-radius:56% 44% 42% 58%/52% 56% 44% 48%;opacity:.75;animation-duration:14s;animation-direction:reverse}
+.orb i{position:absolute;inset:0;border-radius:50%;box-shadow:inset 0 10px 26px rgba(255,255,255,.55),inset 0 -26px 40px rgba(30,70,170,.32)}
+@keyframes orbSpin{0%{transform:rotate(0) scale(1)}50%{transform:rotate(180deg) scale(1.06)}100%{transform:rotate(360deg) scale(1)}}
+.orb[data-state="listening"]{animation:orbListen 2.6s ease-in-out infinite}
+.orb[data-state="thinking"]{animation:orbThink 1.5s ease-in-out infinite}
+.orb[data-state="speaking"]{animation:orbSpeak .9s ease-in-out infinite}
+.orb[data-state="paused"],.orb[data-state="error"],.orb[data-state="idle"]{filter:grayscale(.5) brightness(.97)}
+@keyframes orbListen{0%,100%{transform:scale(1);box-shadow:0 0 0 10px rgba(255,255,255,.55),0 0 60px 18px rgba(110,158,246,.42),inset 0 -18px 40px rgba(40,80,180,.35)}50%{transform:scale(1.045);box-shadow:0 0 0 16px rgba(255,255,255,.42),0 0 84px 30px rgba(110,158,246,.6),inset 0 -18px 40px rgba(40,80,180,.35)}}
+@keyframes orbThink{0%,100%{transform:scale(.97) rotate(-3deg)}50%{transform:scale(1.03) rotate(3deg)}}
+@keyframes orbSpeak{0%,100%{transform:scale(1)}50%{transform:scale(1.07)}}
+.call__state{margin-top:34px;display:flex;align-items:center;gap:8px;font-size:16px;letter-spacing:.5px;opacity:.78;min-height:24px;text-align:center}
+.call__dots{display:inline-flex;gap:4px;align-items:center;flex:none}
+.call__dots span{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.35;animation:cdot 1.2s ease-in-out infinite}
+.call__dots span:nth-child(2){animation-delay:.2s}.call__dots span:nth-child(3){animation-delay:.4s}
+@keyframes cdot{0%,100%{opacity:.25;transform:translateY(0)}50%{opacity:.95;transform:translateY(-2px)}}
+.call__state[data-st="thinking"] .call__dots span,.call__state[data-st="speaking"] .call__dots span{animation-duration:.8s}
+.call__state[data-st="paused"] .call__dots,.call__state[data-st="error"] .call__dots{display:none}
+.call__subs{margin-top:14px;max-width:84vw;max-height:22vh;overflow:auto;text-align:center;font-size:14.5px;line-height:1.65;opacity:.62;white-space:pre-wrap;word-break:break-word}
+.call__ctl{display:flex;justify-content:center;align-items:center;gap:30px;padding:10px 20px 6px}
+.cbtn{width:68px;height:68px;border-radius:50%;border:0;background:#fff;color:#0f172a;display:flex;align-items:center;justify-content:center;cursor:pointer;
+  box-shadow:0 8px 24px rgba(15,23,42,.08),0 1px 2px rgba(15,23,42,.06);font-family:inherit;transition:transform .15s,background .2s;flex:none}
+.cbtn:active{transform:scale(.94)}
+.cbtn .icon{width:30px;height:30px}
+.cbtn--hang .icon{width:36px;height:36px;color:#ef4444}
+.cbtn--txt{font-size:25px;font-weight:600}
+.cbtn--txt.on{background:#4d6bfe;color:#fff}
+.cbtn.off{background:#e5e7eb;color:#64748b}
+html[data-theme="dark"] .cbtn{background:#1b2230;color:#e5e7eb;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+html[data-theme="dark"] .cbtn.off{background:#2a3446;color:#94a3b8}
+html[data-theme="dark"] .cbtn--txt.on{background:#4d6bfe;color:#fff}
+.call__tip{text-align:center;font-size:11.5px;opacity:.36;padding:4px 0 calc(12px + env(safe-area-inset-bottom,0px))}
+.call__type{display:none;padding:0 16px 8px}
+.call__type.show{display:flex;gap:8px;align-items:center}
+.call__type input{flex:1;height:44px;min-width:0;border-radius:22px;border:1px solid rgba(15,23,42,.1);background:#fff;padding:0 16px;font-size:15px;outline:none;font-family:inherit;color:inherit}
+.call__type button{height:44px;padding:0 18px;border-radius:22px;border:0;background:#4d6bfe;color:#fff;font-size:15px;font-family:inherit;cursor:pointer;flex:none}
+html[data-theme="dark"] .call__type input{background:#1b2230;border-color:#2a3446;color:#e5e7eb}
+.callsheet{position:absolute;inset:0;display:none;background:rgba(15,23,42,.28);z-index:5}
+.callsheet.show{display:block}
+.callsheet__panel{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:26px 26px 0 0;padding:22px 20px calc(18px + env(safe-area-inset-bottom,0px));transform:translateY(14px);opacity:0;transition:transform .22s,opacity .22s}
+.callsheet.show .callsheet__panel{transform:none;opacity:1}
+html[data-theme="dark"] .callsheet__panel{background:#161c28}
+.cs__h{font-size:15px;opacity:.55;font-weight:500}
+.cs__h2{margin-top:20px}
+.cs__orbwrap{display:flex;justify-content:center;margin:18px 0 8px}
+.cs__orb{position:relative;width:200px;height:104px;border-radius:52px;overflow:hidden;background:radial-gradient(circle at 34% 30%,#fff 0%,#e8f1ff 14%,#a9c8fb 38%,#6f9ef5 62%,#4d7ee8 82%);
+  box-shadow:0 0 0 6px rgba(255,255,255,.6),0 0 36px 10px rgba(110,158,246,.4)}
+.cs__orb::before{content:"";position:absolute;inset:-30%;border-radius:48% 52% 56% 44%/46% 48% 52% 54%;background:radial-gradient(circle at 50% 45%,rgba(255,255,255,.95) 0%,rgba(255,255,255,.5) 18%,rgba(190,214,255,.22) 36%,rgba(190,214,255,0) 60%);mix-blend-mode:screen;animation:orbSpin 8s linear infinite}
+.cs__name{text-align:center;font-size:23px;font-weight:700;margin-top:8px}
+.cs__desc{text-align:center;font-size:15px;opacity:.55;margin-top:4px}
+.cs__dots{display:flex;justify-content:center;gap:9px;margin:16px 0 2px}
+.cs__dots i{width:6px;height:6px;border-radius:50%;background:rgba(15,23,42,.18);cursor:pointer;transition:all .2s;display:block}
+.cs__dots i.on{background:#4d6bfe;width:16px;border-radius:3px}
+html[data-theme="dark"] .cs__dots i{background:rgba(255,255,255,.22)}
+html[data-theme="dark"] .cs__dots i.on{background:#4d6bfe}
+.cs__row{display:flex;align-items:center;justify-content:space-between;margin-top:10px;padding:13px 14px;border-radius:14px;background:rgba(15,23,42,.04);font-size:15.5px}
+.cs__row>span{display:flex;align-items:center;gap:9px}
+.cs__row .icon{width:19px;height:19px}
+.cs__row .set__toggle{width:46px;height:27px;position:relative;border:0;padding:0;border-radius:99px;background:#e3e3e6;flex:none;transition:background .18s;cursor:pointer;display:block}
+.cs__row .set__toggle::after{content:"";position:absolute;left:2px;top:2px;width:23px;height:23px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.2);transition:transform .18s}
+.cs__row .set__toggle.on{background:#4d6bfe}
+.cs__row .set__toggle.on::after{transform:translateX(19px)}
+html[data-theme="dark"] .cs__row{background:rgba(255,255,255,.06)}
+.cs__ok{display:block;width:100%;height:50px;margin-top:20px;border:0;border-radius:25px;background:#4d6bfe;color:#fff;font-size:17px;font-weight:600;font-family:inherit;cursor:pointer}
+.cs__ok:active{background:#3f5be0}
+@media (min-height:760px){.orb{width:min(62vw,320px)}.call__state{margin-top:40px}}
+@media (max-height:620px){.orb{width:40vw}.call__state{margin-top:18px}.cbtn{width:58px;height:58px}.call__ctl{gap:24px}}
+</style>
+
+<script id="ds28-call">
+/* ===== 3.28 语音通话：语音识别(System ASR) → 模型回答(深度搜索/思考) → 朗读(aishell3 本地音色 / 系统TTS) → 再聆听 ===== */
+(function(){
+  var CALL_VOICES = [
+    { name:'云雀', desc:'清亮女声', type:'local', sid: 42, rate: 1.0 },
+    { name:'松风', desc:'沉稳男声', type:'local', sid: 83, rate: 1.0 },
+    { name:'初雪', desc:'温柔少女', type:'local', sid: 12, rate: 1.0 },
+    { name:'系统音色', desc:'跟随手机朗读引擎', type:'sys' }
+  ];
+  var C = { on:false, st:'idle', t0:0, timer:null, voice:0, fail:0, retryT:null, guard:null, awaitRes:false, lastQ:'' };
+  function el(id){ return document.getElementById(id); }
+  function setSt(st, txt){
+    C.st = st;
+    var orb = el('callOrb'); if(orb) orb.setAttribute('data-state', st);
+    var s = el('callState'); if(s) s.setAttribute('data-st', st);
+    var t = el('callStateTxt'); if(t) t.textContent = txt || '';
+  }
+  function fmtTime(ms){ var sec = Math.max(0, Math.floor(ms / 1000)); return String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0'); }
+  function tick(){ var t = el('callTimer'); if(t) t.textContent = '通话中 ' + fmtTime(Date.now() - C.t0); }
+  function loadVoice(){
+    var i = parseInt(localStorage.getItem('dsCallVoice') || '0', 10);
+    if(isNaN(i) || i < 0 || i >= CALL_VOICES.length) i = 0;
+    C.voice = i;
+  }
+  function renderSheet(){
+    var v = CALL_VOICES[C.voice];
+    el('csName').textContent = v.name; el('csDesc').textContent = v.desc;
+    el('csDots').innerHTML = CALL_VOICES.map(function(_, i){ return '<i data-vi="' + i + '" class="' + (i === C.voice ? 'on' : '') + '"></i>'; }).join('');
+    var o = el('csOrb');
+    if(o) o.style.filter = ['hue-rotate(0deg)','hue-rotate(24deg) saturate(.85)','hue-rotate(-18deg) brightness(1.04)','grayscale(.45)'][C.voice] || '';
+    var sw = el('csSearch');
+    if(sw){ sw.classList.toggle('on', !!state.search); sw.setAttribute('aria-pressed', state.search ? 'true' : 'false'); }
+  }
+  function stopSpeech(){
+    clearTimeout(C.guard);
+    try{ if(window.NativeLM && NativeLM.ttsStop) NativeLM.ttsStop(); }catch(e){}
+    try{ if(window.NativeLM && NativeLM.stopSpeak) NativeLM.stopSpeak(); }catch(e){}
+  }
+  function callListen(delay){
+    if(!C.on) return;
+    clearTimeout(C.retryT);
+    C.retryT = setTimeout(function(){
+      if(!C.on || C.st === 'paused' || C.st === 'speaking') return;
+      C.awaitRes = false;
+      el('callMic').classList.remove('off');
+      var sub = el('callSubs'); if(sub) sub.textContent = '';
+      setSt('listening', '正在聆听');
+      try{ NATIVE.listen(); }catch(e){ setSt('error', '麦克风打不开：' + (e && e.message || e)); }
+    }, delay || 0);
+  }
+  function startCall(){
+    if(C.on) return;
+    if(typeof NATIVE === 'undefined' || !NATIVE || !NATIVE.listen){ toast('通话需要安装本 App 并使用系统语音识别服务'); return; }
+    C.on = true; C.fail = 0; C.awaitRes = false;
+    loadVoice();
+    el('callTitle').textContent = ((el('topTitle') && el('topTitle').textContent) || '新对话').trim() || '新对话';
+    el('callSubs').textContent = '';
+    el('callType').classList.remove('show'); el('callTxt').classList.remove('on');
+    el('callMic').classList.remove('off');
+    el('call').classList.add('show'); el('call').setAttribute('aria-hidden', 'false');
+    C.t0 = Date.now(); tick(); clearInterval(C.timer); C.timer = setInterval(tick, 500);
+    renderSheet();
+    if(CALL_VOICES[C.voice].type === 'local'){ try{ NATIVE.ttsInit(); }catch(e){} }   // 预加载本地音色模型
+    callListen(0);
+  }
+  function endCall(){
+    if(!C.on) return;
+    C.on = false; C.st = 'idle';
+    clearInterval(C.timer); C.timer = null; clearTimeout(C.retryT); clearTimeout(C.guard);
+    try{ if(NATIVE && NATIVE.stopListen) NATIVE.stopListen(); }catch(e){}
+    stopSpeech();
+    el('callSheet').classList.remove('show');
+    el('call').classList.remove('show'); el('call').setAttribute('aria-hidden', 'true');
+  }
+  window.__dsCallActive = function(){ return C.on; };
+
+  // —— 语音识别回调（由 patch.py 的 onNativeEvent 转进来；返回 true 表示已由通话页接管）——
+  window.dsCallOnAsr = function(ev){
+    if(!C.on) return false;
+    var st = ev.state;
+    if(st === 'final'){ onFinal(ev.text || ''); return true; }
+    if(st === 'error'){
+      if(C.st !== 'listening' && !(C.st === 'thinking' && C.awaitRes)) return true;
+      C.awaitRes = false;
+      var msg = ev.error || '识别失败';
+      if(msg.indexOf('没有麦克风权限') >= 0 || msg.indexOf('语音识别服务') >= 0 || msg.indexOf('启动识别失败') >= 0){
+        setSt('error', msg + '，点「文」可用文字提问');
+        el('callMic').classList.add('off'); C.st = 'paused'; return true;
+      }
+      if(msg.indexOf('被中断') >= 0 || msg.indexOf('忙') >= 0){ callListen(700); return true; }
+      C.fail++;
+      if(C.fail <= 5){ callListen(300); }
+      else { C.fail = 0; setSt('error', '没听清，点麦克风再试，或点「文」打字'); el('callMic').classList.add('off'); C.st = 'paused'; }
+      return true;
+    }
+    if(C.st !== 'listening') return true;       // 思考/朗读阶段的迟到事件忽略
+    if(st === 'start'){ C.fail = 0; C.awaitRes = false; setSt('listening', '正在聆听'); }
+    else if(st === 'partial'){ el('callSubs').textContent = ev.text || ''; }
+    else if(st === 'end'){ C.awaitRes = true; setSt('thinking', '正在思考'); }
+    return true;
+  };
+  function onFinal(text){
+    text = String(text || '').trim();
+    C.awaitRes = false;
+    if(!C.on) return;
+    if(!text){ C.fail++; if(C.fail <= 6) callListen(300); else { C.fail = 0; setSt('error', '没听清，点麦克风再试，或点「文」打字'); el('callMic').classList.add('off'); C.st = 'paused'; } return; }
+    C.fail = 0;
+    el('callSubs').textContent = '“' + text + '”';
+    askText(text);
+  }
+  function askText(text){
+    C.lastQ = text;
+    clearTimeout(C.guard);
+    setSt('thinking', '正在思考');
+    try{
+      var inp = document.getElementById('input');
+      if(inp){ inp.value = text; if(typeof autosize === 'function') autosize(); }
+      if(typeof send === 'function') send();
+      else if(typeof respond === 'function') respond(text);
+    }catch(e){ setSt('error', '发送失败：' + (e && e.message || e)); }
+  }
+
+  // —— 回答完成（streamLocal / streamAnswer 末尾派发）→ 开始朗读 ——
+  window.addEventListener('ds-answer-done', function(e){
+    if(!C.on || C.st !== 'thinking') return;
+    var d = (e && e.detail) || {};
+    var txt = speakable(String(d.text || '').trim());
+    if(!txt){ setSt('error', '没有拿到回答，点麦克风重试'); C.st = 'paused'; return; }
+    if(txt.length > 900) txt = txt.slice(0, 900);
+    dsCallSpeak(txt);
+  });
+  function speakable(t){
+    var s = String(t || '');
+    s = s.replace(/```[\s\S]*?```/g, ' 代码块，已省略。');
+    s = s.replace(/`([^`]*)`/g, '$1');
+    s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, '');
+    s = s.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+    s = s.replace(/\[(\d{1,2})\]/g, '');
+    s = s.replace(/https?:\/\/\S+/g, ' 链接 ');
+    s = s.replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '');
+    s = s.replace(/[*_~|>#]+/g, ' ');
+    s = s.replace(/\n+/g, '，').replace(/\s{2,}/g, ' ').replace(/，{2,}/g, '，').replace(/^，|，$/g, '').trim();
+    return s;
+  }
+  function armGuard(text){
+    clearTimeout(C.guard);
+    // 兜底：个别机型系统 TTS 不回报 onDone / 本地合成失败不出声时，估算时长后继续聆听
+    var est = Math.min(95000, 2200 + text.length * 175);
+    C.guard = setTimeout(function(){ if(C.on && C.st === 'speaking'){ C.st = 'listening'; callListen(140); } }, est);
+  }
+  function sysSpeak(text){
+    try{
+      if(NATIVE.speakWith) NATIVE.speakWith(text); else if(NATIVE.speak) NATIVE.speak(text);
+      armGuard(text);
+    }catch(e){ setSt('error', '朗读不可用'); C.st = 'paused'; }
+  }
+  function dsCallSpeak(text){
+    setSt('speaking', '正在回答');
+    var v = CALL_VOICES[C.voice];
+    if(v.type === 'local'){
+      var diag = null;
+      try{ diag = JSON.parse(NATIVE.ttsInit()); }catch(e){ diag = null; }
+      if(diag && diag.state === 'ready'){
+        try{
+          if(NATIVE.ttsSpeakAsync){
+            var r = NATIVE.ttsSpeakAsync(text, v.sid, v.rate || 1.0);
+            var dj = null; try{ dj = JSON.parse(r); }catch(e){}
+            if(dj && dj.state === 'error'){ sysSpeak(text); return; }
+            armGuard(text);
+            return;
+          }
+          NATIVE.ttsSpeak(text, v.sid, v.rate || 1.0);
+        }catch(e){}
+      }
+      sysSpeak(text);     // 本地模型还在加载/不可用：先用系统 TTS
+      return;
+    }
+    sysSpeak(text);
+  }
+  // 原生朗读完成事件（Java: ttsSpeakAsync 播完 / 系统 TTS onDone）→ 继续聆听
+  window.addEventListener('dsttsplay', function(e){
+    var d = (e && e.detail) || {};
+    if(!C.on) return;
+    if(d.state === 'done' && C.st === 'speaking'){ clearTimeout(C.guard); C.st = 'listening'; callListen(160); }
+    else if(d.state === 'error' && C.st === 'speaking' && C.voiceType === 'sys'){ clearTimeout(C.guard); C.st = 'listening'; callListen(400); }
+  });
+
+  // —— 控制按钮 ——
+  el('callMic').addEventListener('click', function(){
+    if(!C.on) return;
+    if(C.st === 'speaking' || (C.st === 'thinking' && (C.awaitRes || state.streaming))){
+      stopSpeech();
+      if(state.streaming){ try{ var sb = document.getElementById('sendBtn'); if(sb) sb.click(); }catch(e){} }
+      C.st = 'listening'; C.awaitRes = false;
+      callListen(120);
+    } else if(C.st === 'listening'){
+      try{ NATIVE.stopListen(); }catch(e){}
+      clearTimeout(C.retryT);
+      setSt('paused', '已暂停 · 点麦克风继续');
+      el('callMic').classList.add('off');
+    } else {
+      el('callMic').classList.remove('off');
+      C.st = 'listening';
+      callListen(50);
+    }
+  });
+  el('callHang').addEventListener('click', endCall);
+  el('callTxt').addEventListener('click', function(){
+    if(!C.on) return;
+    var show = !el('callType').classList.contains('show');
+    el('callType').classList.toggle('show', show);
+    el('callTxt').classList.toggle('on', show);
+    if(show){
+      try{ NATIVE.stopListen(); }catch(e){}
+      clearTimeout(C.retryT);
+      if(C.st === 'listening'){ setSt('paused', '文字输入中…'); el('callMic').classList.add('off'); }
+      setTimeout(function(){ try{ el('callInput').focus(); }catch(e){} }, 60);
+    } else {
+      try{ el('callInput').blur(); }catch(e){}
+      if(C.st === 'paused' && !state.streaming){ el('callMic').classList.remove('off'); C.st = 'listening'; callListen(60); }
+    }
+  });
+  function sendTyped(){
+    var inp = el('callInput'); var t = (inp.value || '').trim();
+    if(!t) return;
+    inp.value = '';
+    clearTimeout(C.guard);
+    try{ NATIVE.stopListen(); }catch(e){}
+    el('callSubs').textContent = '“' + t + '”';
+    askText(t);
+  }
+  el('callSend').addEventListener('click', sendTyped);
+  el('callInput').addEventListener('keydown', function(e){ if(e.key === 'Enter'){ e.preventDefault(); sendTyped(); } });
+
+  // —— 朗读音色弹层 ——
+  el('callCfg').addEventListener('click', function(){ if(!C.on) return; renderSheet(); el('callSheet').classList.add('show'); });
+  el('callSheet').addEventListener('click', function(e){ if(e.target === el('callSheet')) el('callSheet').classList.remove('show'); });
+  el('csDots').addEventListener('click', function(e){ var d = e.target.closest('[data-vi]'); if(!d) return; C.voice = +d.getAttribute('data-vi'); renderSheet(); });
+  el('csSearch').addEventListener('click', function(){
+    state.search = !state.search;
+    try{ var b = document.getElementById('searchBtn'); if(b){ b.classList.toggle('on', state.search); b.setAttribute('aria-pressed', state.search ? 'true' : 'false'); } }catch(e){}
+    renderSheet();
+  });
+  el('csOk').addEventListener('click', function(){
+    try{ localStorage.setItem('dsCallVoice', String(C.voice)); }catch(e){}
+    el('callSheet').classList.remove('show');
+    var v = CALL_VOICES[C.voice];
+    toast('朗读音色：' + v.name + ' · ' + v.desc);
+    if(v.type === 'local'){ try{ if(NATIVE && NATIVE.ttsInit) NATIVE.ttsInit(); }catch(e){} }
+  });
+
+  var cb = el('callBtn'); if(cb) cb.addEventListener('click', startCall);
+})();
+</script>
 </body>
 </html>

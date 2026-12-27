@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""不依赖 Android SDK 的静态自检：确认 3.27 关键改动都在仓库文件里，防止回退。
+"""不依赖 Android SDK 的静态自检：确认 3.27 / 3.28 关键改动都在仓库文件里，防止回退。
 
 用法：python3 tools/static-check.py
 """
@@ -27,11 +27,19 @@ want("sbclist" not in html and "srclist__h" in html, "联网搜索来源列表�
 want("id=\"kbThr\"" in html and "id=\"tgAutoTitle\"" in html and "id=\"apiSearch\"" in html and "data-import" in html, "设置页新增控件（引用阈值/自动标题/搜索URL/导入备份）")
 want("typeof NATIVE !== 'undefined' && NATIVE && NATIVE.saveText" in html, "导出走原生 saveText（不再用 window.NATIVE）")
 want("界面未支持" in html, "语言列表标注未支持项")
-want("3.27 (47)" in html, "版本号 3.27 (47)")
+want("3.28 (48)" in html, "版本号 3.28 (48)")
+# --- 3.28：深度搜索 Agent + 通话页 ---
+want("dsCanLLM" in html and "dsDeepSearch" in html and "dsQuick" in html, "深度搜索 Agent（dsDeepSearch/dsQuick）")
+want("dsApplyCitations" in html and "dsTraceRow" in html and "dsTraceSay" in html and "dsTraceFinish" in html, "过程块渲染与 [n] 引用角标")
+want("id=\"callBtn\"" in html and "id=\"ds28-call\"" in html and "id=\"callSheet\"" in html, "通话全屏页与朗读音色弹层")
+want("window.__dsPreMsg" in html and "ds-answer-done" in html and "dsttsplay" in html, "预建消息 / 回答完成事件 / 朗读完成事件接线")
+want("!think.__trace" in html, "深度搜索过程块不被自动折叠")
 want("window.NATIVE" not in html.replace("不能用 window.NATIVE 判断", ""), "不再残留 window.NATIVE 误用")
 # --- patch.py ---
 want("ev.type === 'tts'" in patch and "dstts" in patch, "patch.py 转发 tts 事件为 dstts")
 want("ev.type === 'save'" in patch, "patch.py 处理 save 事件")
+want("ev.type === 'ttsplay'" in patch and "dsttsplay" in patch, "patch.py 转发 ttsplay 为 dsttsplay")
+want("dsCallOnAsr" in patch, "patch.py 把 asr 事件优先交给通话页")
 want("ev.kept" in patch and "正在续传" in patch, "patch.py 处理断点续传/保留进度")
 # --- Java ---
 want("public void saveText(" in java and "void saveTextFile(" in java, "Bridge.saveText 写文件")
@@ -41,6 +49,9 @@ want("public String ttsInit()" in java and "ttsIniting" in java and '\\"loading\
 want("setAllowFileAccess(false)" in java and "setAllowContentAccess(false)" in java, "WebView 关闭本地文件访问")
 want("boolean openExternal(" in java, "外部链接交给系统浏览器")
 want("static boolean isReady()" in tts and "inited = true" in tts, "TtsEngine.isReady / inited 标志")
+want("static boolean isPlaying()" in tts and "playFrames" in tts, "TtsEngine.isPlaying 播放状态检测")
+want("public String ttsSpeakAsync(" in java and "ttsGen" in java and '\"ttsplay\"' in java, "ttsSpeakAsync 异步朗读 + ttsplay 事件")
+want("OnUtteranceProgressListener" in java, "系统 TTS 播完回调")
 
 bad = 0
 for ok, msg in checks:

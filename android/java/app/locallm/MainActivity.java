@@ -672,29 +672,7 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void speak(final String text) {
-            ui.post(new Runnable() {
-                public void run() {
-                    try {
-                        if (tts == null) {
-                            tts = new TextToSpeech(MainActivity.this, new TextToSpeech.OnInitListener() {
-                                public void onInit(int status) {
-                                    if (status == TextToSpeech.SUCCESS && tts != null) {
-                                        tts.setLanguage(Locale.CHINA);
-                                        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ds");
-                                    } else {
-                                        toast("设备没有可用的中文朗读引擎");
-                                    }
-                                }
-                            });
-                        } else {
-                            tts.setLanguage(Locale.CHINA);
-                            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ds");
-                        }
-                    } catch (Throwable t) { toast("朗读不可用：" + t.getMessage()); }
-                }
-            });
-        }
+        public void speak(final String text) { speakWith(text); }
 
         // ===== 通用 HTTP（API / 嵌入请求，绕开 WebView 的跨域限制） =====
         @JavascriptInterface
@@ -772,6 +750,14 @@ public class MainActivity extends Activity {
                     public void onInit(int status) {
                         if (status == TextToSpeech.SUCCESS && tts != null) {
                             try { tts.setLanguage(Locale.CHINA); } catch (Throwable t) {}
+                            try {
+                                tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                                    public void onStart(String id) { emit("{\"type\":\"ttsplay\",\"state\":\"start\",\"src\":\"sys\"}"); }
+                                    public void onDone(String id) { emit("{\"type\":\"ttsplay\",\"state\":\"done\",\"src\":\"sys\"}"); }
+                                    public void onStop(String id, boolean interrupted) {}
+                                    public void onError(String id) { emit("{\"type\":\"ttsplay\",\"state\":\"error\",\"src\":\"sys\"}"); }
+                                });
+                            } catch (Throwable ignored) {}
                             refreshVoices();
                             applyTtsPrefs();
                             if (after != null) after.run();
@@ -932,11 +918,40 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String ttsSpeak(String text, int sid, float speed) { return TtsEngine.speak(MainActivity.this, text, sid, speed); }
 
+        private volatile int ttsGen = 0;
+
+        /** 异步合成并播放（后台线程），自然播完后 emit {"type":"ttsplay","state":"done","src":"local"}；被 ttsStop 打断则不 emit done */
+        @JavascriptInterface
+        public String ttsSpeakAsync(final String text, final int sid, final float speed) {
+            final int gen = ++ttsGen;
+            new Thread(new Runnable() {
+                public void run() {
+                    String d = TtsEngine.speak(MainActivity.this, text, sid, speed);
+                    int dur = 0;
+                    try {
+                        int k = d.indexOf(" / ");
+                        if (k > 0) {
+                            int e = d.indexOf("ms 音频", k);
+                            if (e > k) dur = Integer.parseInt(d.substring(k + 3, e).trim());
+                        }
+                    } catch (Throwable ignored) {}
+                    long end = System.currentTimeMillis() + (dur > 0 ? dur + 300L : 120000L);
+                    while (gen == ttsGen && System.currentTimeMillis() < end && TtsEngine.isPlaying()) {
+                        try { Thread.sleep(50); } catch (Throwable ignored) {}
+                    }
+                    if (gen == ttsGen) {
+                        emit("{\"type\":\"ttsplay\",\"state\":\"done\",\"src\":\"local\",\"gen\":" + gen + ",\"diag\":" + JSONObject.quote(d) + "}");
+                    }
+                }
+            }, "tts-speak").start();
+            return TtsEngine.diag();
+        }
+
         @JavascriptInterface
         public String ttsDiag() { return TtsEngine.diag(); }
 
         @JavascriptInterface
-        public void ttsStop() { TtsEngine.stopPlay(); }
+        public void ttsStop() { ttsGen++; TtsEngine.stopPlay(); }
 
         @JavascriptInterface
         public String ttsCloneInit() { return TtsEngine.initClone(MainActivity.this); }

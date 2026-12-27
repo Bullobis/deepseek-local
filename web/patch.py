@@ -1,11 +1,11 @@
 import io, re, sys, json
-import os
 
+import os
+BASE = os.path.dirname(os.path.abspath(__file__))
 # 用法：
 #   python3 web/patch.py <未打补丁的网页 index.html> [输出文件，默认原地改写]
 # 默认作用于同目录的 index.html（即 web/index.html），
 # 也可以按 Android 工程的布局：python3 patch.py proj/assets/www/index.html
-BASE = os.path.dirname(os.path.abspath(__file__))
 P = sys.argv[1] if len(sys.argv) > 1 else os.path.join(BASE, "index.html")
 _OUT = sys.argv[2] if len(sys.argv) > 2 else P
 s = io.open(P, encoding="utf-8").read()
@@ -174,6 +174,10 @@ function onNativeEvent(ev){
     try{ window.dispatchEvent(new CustomEvent('dstts', { detail: ev })); }catch(e){}
     return;
   }
+  if(ev.type === 'ttsplay'){        // 3.28：ttsSpeakAsync 播完 / 系统 TTS onDone → 通话页接着聆听
+    try{ window.dispatchEvent(new CustomEvent('dsttsplay', { detail: ev })); }catch(e){}
+    return;
+  }
   if(ev.type === 'save'){           // 3.27：导出备份写文件结果
     if(ev.ok) toast('已保存到 ' + (ev.where || ev.name));
     else toast('保存失败：' + (ev.error || '未知错误'));
@@ -194,6 +198,7 @@ function onNativeEvent(ev){
     return;
   }
   if(ev.type === 'asr'){
+    try{ if(typeof window.dsCallOnAsr === 'function' && window.dsCallOnAsr(ev)) return; }catch(e){}   // 3.28：通话页接管
     const vb = $('#voiceBtn');
     if(ev.state === 'start'){ vb.classList.add('rec'); toast('我在听…'); }
     else if(ev.state === 'partial'){ const t = $('#input'); t.value = ev.text; autosize(); }
@@ -385,11 +390,13 @@ if(NATIVE) lmNativeRefresh();""")
 
 # ---------- E2. 原生模式下按实际运行的模型选系统提示 ----------
 rep("""  const m = LM_MODELS.find(x => x.id === LM.modelId);
-  const msg = addAssistant();""",
+  const msg = window.__dsPreMsg || addAssistant();
+  window.__dsPreMsg = null;""",
     """  const m = LM.nativePort
     ? (LM_MODELS.find(x => x.file === LM.modelName) || LM_MODELS.find(x => x.file === LM.nativeSel))
     : LM_MODELS.find(x => x.id === LM.modelId);
-  const msg = addAssistant();""")
+  const msg = window.__dsPreMsg || addAssistant();
+  window.__dsPreMsg = null;""")
 
 # ---------- E3. 原生模式让「深度思考」开关真正生效（Qwen3 等支持 enable_thinking 的模板） ----------
 rep("""          messages, max_tokens: LM.max, temperature: LM.temp, top_p: 0.9,
