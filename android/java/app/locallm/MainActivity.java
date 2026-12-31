@@ -739,6 +739,29 @@ public class MainActivity extends Activity {
             downloadModel(repo, file);
         }
 
+        /* 3.30：本机总内存（MB）。页面用它判断模型所需内存是否装得下（例如 MiniCPM-o 5.5 要 24 GB） */
+        @JavascriptInterface
+        public long ramMb() {
+            try {
+                android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(android.content.Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+                    am.getMemoryInfo(mi);
+                    if (mi.totalMem > 0) return mi.totalMem / 1048576L;
+                }
+            } catch (Throwable ignored) {}
+            try {
+                java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/meminfo"));
+                String l = r.readLine();
+                r.close();
+                if (l != null) {
+                    String num = l.replaceAll("[^0-9]", "");
+                    if (num.length() > 0) return Long.parseLong(num) / 1024L;
+                }
+            } catch (Throwable ignored) {}
+            return 0;
+        }
+
         @JavascriptInterface
         public void pick() {
             ui.post(new Runnable() {
@@ -1328,12 +1351,14 @@ public class MainActivity extends Activity {
      *  - 拿到总大小后先检查剩余空间，不够直接报错，不白下
      *  - 完成后校验长度 + GGUF 魔数
      */
-    void downloadModel(final String repo, final String file) {
+    void downloadModel(final String repo, final String remotePath) {
+        final String file = new File(remotePath).getName();   // 3.30：远程可带子目录（如 vision/MiniCPM-o-5_5-vision-F16.gguf），本机一律平铺存文件名
         new Thread(new Runnable() {
             public void run() {
                 String[] hosts = {"https://hf-mirror.com", "https://huggingface.co"};
                 File tmp = new File(modelDir, file + ".part");
                 File out = new File(modelDir, file);
+                String remote = remotePath;
                 String lastErr = "";
                 long total = -1;
                 long avail0 = freeBytes(modelDir);
@@ -1348,7 +1373,7 @@ public class MainActivity extends Activity {
                         try {
                             long have = tmp.exists() ? tmp.length() : 0;
                             if (total > 0 && have > total) { tmp.delete(); have = 0; }
-                            URL url = new URL(host + "/" + repo + "/resolve/main/" + file);
+                            URL url = new URL(host + "/" + repo + "/resolve/main/" + remote);
                             c = (HttpURLConnection) url.openConnection();
                             c.setConnectTimeout(20000);
                             c.setReadTimeout(30000);

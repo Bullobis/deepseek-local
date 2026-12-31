@@ -59,3 +59,7 @@ jobs:
         run: |
           cp /tmp/patched.html /tmp/patched29.html
           PLAYWRIGHT_PATH=./node_modules/playwright BASE_URL=http://127.0.0.1:8831/patched29.html node tests/smoke_3.29.js
+      - name: 冒烟测试 3.30（MiniCPM-o 5.5 适配）
+        run: |
+          cp /tmp/patched.html /tmp/patched30.html
+          PLAYWRIGHT_PATH=./node_modules/playwright BASE_URL=http://127.0.0.1:8831/patched30.html node tests/smoke_3.30.js

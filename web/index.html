@@ -975,7 +975,7 @@ function attachImage(dataUrl){
   $('#imgThumb').src = dataUrl;
   $('#imgChip').classList.add('show');
   const m = LM_MODELS.find(x => x.file === LM.modelName) || LM_MODELS.find(x => x.id === LM.modelId);
-  if(!(m && m.vision)) toast('当前模型看不了图，切到 SmolVLM-500M 再发');
+  if(!(m && m.vision)) toast('当前模型看不了图，切到支持看图的模型（SmolVLM-500M / MiniCPM-o 5.5）再发');
 }
 function clearImage(){
   state.img = null;
@@ -1630,7 +1630,7 @@ function send(){
   }
   const __curM = LM_MODELS.find(x => x.file === (LM.modelName || LM.nativeSel)) || LM_MODELS.find(x => x.id === LM.modelId) || {};
   let withImg = !!state.img;
-  if(withImg && !__curM.vision){ withImg = false; toast('当前模型看不了图：这张图片没有发送，切到 SmolVLM-500M 再试'); }
+  if(withImg && !__curM.vision){ withImg = false; toast('当前模型看不了图：这张图片没有发送，切到支持看图的模型（SmolVLM-500M / MiniCPM-o 5.5）再试'); }
   state.sendImg = withImg ? state.img : null;
   const att = state.attached;
   addUser((withImg ? '［图片］' : '') + (att ? '［文件 ' + att.name + '］' : '') + q);
@@ -1917,7 +1917,10 @@ const LM_MODELS = [
     system:'嵌入模型，不参与对话。' },
   { id:'minicpm5-2b', name:'MiniCPM5-2B', meta:'2B · Q4_K_M · 约 1.5 GB · 4B 以下 SOTA · 支持深度思考', think:true,
     repo:'openbmb/MiniCPM5-2B-GGUF', file:'MiniCPM5-2B-Q4_K_M.gguf',
-    system:'你是 MiniCPM，一个乐于助人、知识渊博的 AI 助手。请用简体中文简洁准确地回答。' }
+    system:'你是 MiniCPM，一个乐于助人、知识渊博的 AI 助手。请用简体中文简洁准确地回答。' },
+  { id:'minicpmo55-q4', name:'MiniCPM-o 5.5 · 35B-A3B（看图）', meta:'35B-A3B MoE 全模态 · Q4_K_M · 主模型 21.2 GB + 视觉塔 1.1 GB · 需约 24 GB 内存（普通手机带不动）', apkOnly:true, vision:true, minRam:24, tag:'新',
+    repo:'openbmb/MiniCPM-o-5_5-gguf', file:'MiniCPM-o-5_5-Q4_K_M.gguf', mmproj:'MiniCPM-o-5_5-vision-F16.gguf', mmprojPath:'vision/MiniCPM-o-5_5-vision-F16.gguf',
+    system:'你是 MiniCPM-o，一个能看懂图片的全模态 AI 助手。请用简体中文简洁准确地回答。' }
 ];
 
 const LM = {
@@ -3132,7 +3135,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
 
         <div class="set__grp">关于</div>
         <div class="set__card">
-          <button class="set__row" data-go="update"><svg class="icon"><use href="#i-info"/></svg><span class="lbl">检查更新</span><span class="val" id="valVer">3.29 (49)</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
+          <button class="set__row" data-go="update"><svg class="icon"><use href="#i-info"/></svg><span class="lbl">检查更新</span><span class="val" id="valVer">3.30 (50)</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
           <button class="set__row" data-go="terms"><svg class="icon"><use href="#i-doc"/></svg><span class="lbl">服务协议</span><svg class="icon chev"><use href="#i-chev-right"/></svg></button>
         </div>
 
@@ -3345,12 +3348,12 @@ select.set__inp{appearance:none;background:transparent;border:0}
       <header class="set__hd"><button class="set__back" data-back><svg class="icon"><use href="#i-chev-right"/></svg></button>检查更新</header>
       <div class="set__body">
         <div class="set__card" style="padding:18px 16px">
-          <div style="font-size:16px;font-weight:600" id="updVer">DeepSeek(local) 3.29 (49)</div>
+          <div style="font-size:16px;font-weight:600" id="updVer">DeepSeek(local) 3.30 (50)</div>
           <div class="set__hint" style="padding:8px 0 0">本地构建，不走应用商店，也没有更新服务器。你手上的版本号就是运行中的真实版本，新版本由开发者直接发安装包给你。</div>
         </div>
         <div class="set__card" style="margin-top:14px;padding:16px">
           <div style="font-size:16px;font-weight:600;margin-bottom:8px">本版更新</div>
-          <div class="set__hint" style="line-height:1.8">3.29：搜索与通话继续打磨——① 深度搜索按模型上下文自动裁剪资料量（4K 上下文不再把资料挤爆），网页正文支持 GBK/GB18030 等中文编码（App 原生层按 Content-Type / meta charset 嗅探），直连失败或需 JS 渲染的页面自动用 r.jina.ai 阅读代理兜底；搜索链路补上 Bing 结果页解析与 cn.bing 镜像，Bing/DDG 跳转链接自动还原；同一站点最多保留 2 条来源；规划 / 挑选两步模型没按 JSON 答时自动补问一次；搜索阶段点「停止」可立刻中止。② 通话页：返回键/返回手势挂断、通话期间屏幕常亮、「正在思考」时实时显示搜索进度与回答字幕、恢复聆听时自动收起文字输入条、开始通话先停掉旧的朗读。3.28：复刻原版「深度搜索」——打开智能搜索后，先由模型决定搜索关键词（多条、多角度），联网拿到搜索结果后由模型挑选值得读的网页并抓取正文，再综合作答；过程以思考块样式实时展示（思考要点 +「搜索到 N 个网页」/「已浏览 M 个页面」+ 站点图标行）；回答里的 [n] 引用角标可点击直达原文，末尾附来源列表。新增「语音通话」：顶栏电话按钮进入全屏通话页（发光球 + 正在聆听 / 正在思考 / 正在回答），支持语音提问→模型作答→朗读→继续聆听的循环，麦克风可暂停/打断，可挂断，也可点「文」用文字提问；右上角设置里选择朗读音色（3 个本地 aishell3 音色 + 系统音色）、切换智能搜索。3.27：稳定性与体验优化——模型下载支持断点续传（断网后保留 .part 下次续下）并在下载/导入前检查剩余空间；ttsInit 改为后台加载，不再卡界面；会话存储配额不足时自动瘦身并提示，不再静默丢数据；流式输出节流重排；历史按字符预算裁剪上下文；知识库可看命中片段、调引用阈值、按文档删除；联网搜索支持自定义搜索接口并展示可点击的来源；导出改为完整备份（会话/知识库/设置/统计）并可保存到「下载/DeepSeekLocal」或再导入恢复；外部链接改由系统浏览器打开；关闭 WebView 的本地文件访问。3.26：全面排查修复——消息朗读按钮可真正停止本地语音；本地朗读遵循语速设置；相册选图与网页文件选择请求码冲突修复；「文件」可把 txt / md / csv / json 作为对话附件发送；置顶对话、重命名、对话信息、分享、退出登录全部可用；版本号改为读取 APK 真实版本。历史 3.21：模型目录固定，重启后不再重复下载；3.22：下载与加载拆分为独立按钮。3.16：aishell3 174 个音色按官方属性命名（性别/年龄组/口音 + 实测音高）。3.6：内置 aishell3 中文神经语音，全离线。</div>
+          <div class="set__hint" style="line-height:1.8">3.30：适配面壁刚开源的 MiniCPM-o 5.5（35B-A3B MoE 全模态）——① 内置引擎 llama-server 升级到最新 llama.cpp（含 2026-12-28 合入的 MiniCPM-o 5.5 支持），可读取其 Qwen3.5-MoE 语言塔与 SigLIP 视觉塔；② 模型市场新增「MiniCPM-o 5.5 · 35B-A3B（看图）」：Q4_K_M 主模型 21.2 GB + 视觉塔 1.1 GB，支持从 `vision/` 子目录下载视觉塔（下载器会按子路径取远程文件、以文件名存本机）；③ 启动前读取本机总内存，低于模型所需（24 GB）直接提示内存不足，不去硬加载把手机拖死；④ 说明：llama.cpp 目前只支持该模型的文字+视觉，音频输入与语音输出未接入（本机语音仍用系统语音识别 + 内置 aishell3 朗读）。3.29：搜索与通话继续打磨——① 深度搜索按模型上下文自动裁剪资料量（4K 上下文不再把资料挤爆），网页正文支持 GBK/GB18030 等中文编码（App 原生层按 Content-Type / meta charset 嗅探），直连失败或需 JS 渲染的页面自动用 r.jina.ai 阅读代理兜底；搜索链路补上 Bing 结果页解析与 cn.bing 镜像，Bing/DDG 跳转链接自动还原；同一站点最多保留 2 条来源；规划 / 挑选两步模型没按 JSON 答时自动补问一次；搜索阶段点「停止」可立刻中止。② 通话页：返回键/返回手势挂断、通话期间屏幕常亮、「正在思考」时实时显示搜索进度与回答字幕、恢复聆听时自动收起文字输入条、开始通话先停掉旧的朗读。3.28：复刻原版「深度搜索」——打开智能搜索后，先由模型决定搜索关键词（多条、多角度），联网拿到搜索结果后由模型挑选值得读的网页并抓取正文，再综合作答；过程以思考块样式实时展示（思考要点 +「搜索到 N 个网页」/「已浏览 M 个页面」+ 站点图标行）；回答里的 [n] 引用角标可点击直达原文，末尾附来源列表。新增「语音通话」：顶栏电话按钮进入全屏通话页（发光球 + 正在聆听 / 正在思考 / 正在回答），支持语音提问→模型作答→朗读→继续聆听的循环，麦克风可暂停/打断，可挂断，也可点「文」用文字提问；右上角设置里选择朗读音色（3 个本地 aishell3 音色 + 系统音色）、切换智能搜索。3.27：稳定性与体验优化——模型下载支持断点续传（断网后保留 .part 下次续下）并在下载/导入前检查剩余空间；ttsInit 改为后台加载，不再卡界面；会话存储配额不足时自动瘦身并提示，不再静默丢数据；流式输出节流重排；历史按字符预算裁剪上下文；知识库可看命中片段、调引用阈值、按文档删除；联网搜索支持自定义搜索接口并展示可点击的来源；导出改为完整备份（会话/知识库/设置/统计）并可保存到「下载/DeepSeekLocal」或再导入恢复；外部链接改由系统浏览器打开；关闭 WebView 的本地文件访问。3.26：全面排查修复——消息朗读按钮可真正停止本地语音；本地朗读遵循语速设置；相册选图与网页文件选择请求码冲突修复；「文件」可把 txt / md / csv / json 作为对话附件发送；置顶对话、重命名、对话信息、分享、退出登录全部可用；版本号改为读取 APK 真实版本。历史 3.21：模型目录固定，重启后不再重复下载；3.22：下载与加载拆分为独立按钮。3.16：aishell3 174 个音色按官方属性命名（性别/年龄组/口音 + 实测音高）。3.6：内置 aishell3 中文神经语音，全离线。</div>
         </div>
       </div>
     </section>
@@ -3462,7 +3465,7 @@ select.set__inp{appearance:none;background:transparent;border:0}
     root.classList.add('show'); root.setAttribute('aria-hidden','false');
     stack = ['main']; show('main'); applyFont(); applyTheme();
     document.getElementById('app').classList.remove('sidebar-open');
-    let __ver = '3.29 (49)';
+    let __ver = '3.30 (50)';
     try{ if(typeof NATIVE !== 'undefined' && NATIVE && NATIVE.appVer){ const v = NATIVE.appVer(); if(v) __ver = v; } }catch(e){}
     el('valVer').textContent = __ver;
     el('updVer').textContent = 'DeepSeek(local) ' + __ver;

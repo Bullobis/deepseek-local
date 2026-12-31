@@ -32,15 +32,21 @@ build/
 
 ### 2.1 `llama-server`（arm64）
 
-用 NDK r27c 交叉编译 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 `llama-server` 目标（arm64-v8a，静态链接 libc++ 或把需要的 `.so` 一并带上）：
+用 NDK r27c 交叉编译 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 `llama-server` 目标（arm64-v8a，静态链接 libc++ 或把需要的 `.so` 一并带上）。
+
+> **版本要求（3.30 起）**：必须用含 2026-12-28 合入的 MiniCPM-o 5.5 支持的源码（`llama.cpp` build b13762 及之后的 master；`tools/mtmd` 里有 `PROJECTOR_TYPE_MINICPMO5_5`，`src/llama-arch.cpp` 里有 `qwen35moe`）。3.30 用的是 2026-12-31 的 master（`1.2.0-dev`），产物 17 MB（stripped，只依赖 `libc/libm/libdl`）。
 
 ```bash
-cmake -B build-android -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
-      -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
-      -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DGGML_OPENMP=OFF
-cmake --build build-android --target llama-server -j
+cmake -B build-android -G Ninja -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+      -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=OFF \
+      -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON
+cmake --build build-android --target llama-server -j2
+$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-unneeded build-android/bin/llama-server
 # 产物 → proj/assets/bin/llama-server（首次启动 MainActivity 会解包到 filesDir/bin）
 ```
+
+验证：`strings llama-server | grep -c qwen35moe` 与 `strings llama-server | grep -c minicpmo5_5` 均非 0；`llvm-readelf -d` 的 NEEDED 只有 `libm.so / libdl.so / libc.so`。
 
 ### 2.2 sherpa-onnx（离线 TTS）
 

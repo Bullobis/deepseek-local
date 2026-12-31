@@ -14,6 +14,12 @@
 
 ## 截图
 
+3.30 新增：适配 MiniCPM-o 5.5（35B-A3B 全模态，llama.cpp 文字+视觉）：
+
+| 模型市场新增 MiniCPM-o 5.5 | 本机内存不够时拦截并说明 |
+| --- | --- |
+| ![models30](docs/screenshots/shot_30_models.png) | ![ram30](docs/screenshots/shot_30_ram_guard.png) |
+
 3.29 新增 / 优化：
 
 | 深度搜索（资料节选 + 引用角标） | 搜索中止（发送键变停止键） | 通话 · 思考阶段实时字幕 |
@@ -80,6 +86,7 @@
 | MiniMind-3-MoE 4×64M | ~201 MB | 激活 64M |
 | Qwen2.5-0.5B-Instruct | ~469 MB | |
 | SmolVLM-500M | ~417 MB + 104 MB | 看图，需视觉塔 |
+| MiniCPM-o 5.5（35B-A3B） | ~21.2 GB + 1.1 GB | 看图（文字 + 视觉），Q4_K_M 主模型 + `vision/` 视觉塔，需约 24 GB 内存；音频输入 / 语音输出 llama.cpp 暂不支持 |
 | Qwen3-0.6B | ~378 MB | 原生深度思考 |
 | MiniCPM5-1B Q4/Q8 | ~656 MB / ~1.1 GB | 思考/非思考双模式 |
 | bge-small-zh-v1.5 | ~25 MB | 嵌入模型（512 维） |
@@ -124,6 +131,18 @@
 若模型规划调用本身失败（引擎未就绪 / 返回空），自动降级为 3.27 的单查询搜索（`webSearch`）。
 浏览器模式 / 演示模式没有可用 LLM 时行为与 3.27 一致。
 
+### 3.30 适配 MiniCPM-o 5.5（35B-A3B 全模态）
+面壁智能 2026-12-29 开源 MiniCPM-o 5.5（35B-A3B MoE，Apache-2.0；文本 / 图像 / 音频 / 视频输入 + 文本 / 语音输出；GGUF 仓库 `openbmb/MiniCPM-o-5_5-gguf`）。llama.cpp 于 2026-12-28 合入对它**文字 + 视觉**的支持（prompt 里的 `--mmproj` 视觉塔、`minicpmo5_5` projector 类型，语言塔是 Qwen3.5 MoE 架构 `qwen35moe`），音频输入与 TTS 不在 llama.cpp 中（只在 `llama.cpp-omni`）。
+
+| 改动 | 做法 |
+| --- | --- |
+| 内置引擎升级 | `proj/assets/bin/llama-server` 用 NDK r27c（arm64-v8a，android-28，静态链接 `BUILD_SHARED_LIBS=OFF`，无 curl / OpenMP）从 llma.cpp master（2026-12-31 拉取，`1.2.0-dev`）重新编译，含 `qwen35moe` 语言架构与 `minicpmo5_5` 视觉 projector；旧版（2026-12-13 源码）不认识该模型，必须换。 |
+| 模型市场条目 | 新增 `minicpmo55-q4`：`MiniCPM-o 5.5 · 35B-A3B（看图）`，repo `openbmb/MiniCPM-o-5_5-gguf`，主模型 `MiniCPM-o-5_5-Q4_K_M.gguf`（21.2 GB），视觉塔 `MiniCPM-o-5_5-vision-F16.gguf`（1.1 GB，仓库内位于 `vision/` 子目录），`vision:true`、`apkOnly:true`、`minRam:24`。 |
+| 视觉塔子目录下载 | 模型条目用 `mmprojPath:'vision/MiniCPM-o-5_5-vision-F16.gguf'` 指明远程路径，`mmproj` 仍是本机文件名。`MainActivity.downloadModel` 改为「URL 用远程完整路径、落盘一律取 `new File(remotePath).getName()` 的文件名」，避免 `vision/` 子目录在手机上不存在导致保存失败；`lmNativeRefresh / lmNativeStart` 的「视觉塔是否已下载」检查仍按文件名比对。 |
+| 启动前内存硬门槛 | 原生新增 `Bridge.ramMb()`（`ActivityManager.MemoryInfo.totalMem`，失败退回读 `/proc/meminfo`）。`lmNativeStart()` 若模型带 `minRam`（GB）且 `ramMb()/1024 < minRam`，直接状态行 + toast 报「内存不足：本机总内存约 X GB，…需要约 24 GB」，不启动 `llama-server`（35B-A3B 需要 20 GB 以上内存 + 张量缓冲 + KV，4~8 GB 手机必然 OOM 被杀）。 |
+| 说明文案 | 本地模型面板抬头与副标题同步写明「已含 MiniCPM-o 5.5 文字+视觉支持」「MiniCPM-o 5.5 35B-A3B 需约 24 GB 内存」；非视觉模型的选图提示由「切到 SmolVLM-500M」改为「切到支持看图的模型（SmolVLM-500M / MiniCPM-o 5.5）」。 |
+| 未包含 | 音频输入 / 语音输出（llama.cpp 未转换 audio / tts 部分，需另用 `llama.cpp-omni`，本项目未集成）；Q8_0（36.9 GB）/ BF16 分片（两片共 69 GB）受单文件与内存限制未上架；`LCO-*`（llama.cpp-omni 用）未用。 |
+
 ### 3.29 深度搜索优化（对应「搜索一下相关，还要优化项目」）
 | 优化 | 做法 |
 | --- | --- |
@@ -158,7 +177,7 @@
 ### 联网 / 附件
 - 智能搜索（3.27 旧路径，3.28 起作为深度搜索的降级路径保留）：开启后提问先经原生 GET 请求（自定义搜索接口 → Bing RSS → DuckDuckGo HTML），6 秒超时、全部失败后 60 秒内不重试；结果以 `[1][2]` 编号注入 prompt，回答结束后在消息下方渲染「本次联网搜索来源」列表（`[1] 标题`，点击由系统浏览器打开）。
 - 附件：`＋ → 文件` 选择文本文件会在输入区显示附件 chip，发送时把文件内容（最长 12000 字）拼进 user 消息；选到 `.gguf` 则导入为模型；选到图片等同相册选图。
-- 选图后若当前模型不是视觉模型会提示，并且**这张图片不会随消息发送**（避免把 `image_url` 发给没有视觉塔的引擎），切到 SmolVLM-500M 后可正常识图。
+- 选图后若当前模型不是视觉模型会提示，并且**这张图片不会随消息发送**（避免把 `image_url` 发给没有视觉塔的引擎），切到 SmolVLM-500M / MiniCPM-o 5.5 这类带视觉塔的模型后可正常识图。
 
 ### 其它（3.27）
 - 流式输出节流：`paint()` 最多每 100 ms 重排一次（原来每个 SSE chunk 都整段 `mdToHtml` + `innerHTML` 重写）。
@@ -226,6 +245,7 @@
 │   └── static-check.py     # 3.27 / 3.28 / 3.29 关键改动静态自检（CI 用）
 ├── tests/
 │   ├── smoke_3.29.js       # Playwright 冒烟 + 截图（3.29：上下文字预算、阅读代理、Bing/DDG 跳转、JSON 补问、中止、通话字幕/常亮/返回键）
+│   ├── smoke_3.30.js       # Playwright 冒烟 + 截图（3.30：MiniCPM-o 5.5 条目、vision/ 子目录视觉塔下载、内存不足拦截、带 mmproj 启动）
 │   ├── smoke_3.28.js       # Playwright 冒烟 + 截图（mock NativeLM/fetch：深度搜索流程、通话状态循环、音色弹层）
 │   ├── smoke_3.27.js       # Playwright 冒烟（mock NativeLM，覆盖 3.27 改动）
 │   └── make_screenshots_3.27.js
@@ -241,7 +261,7 @@
 
 ## 快速开始
 
-1. 到 [Releases](../../releases) 下载最新 `DeepSeek-local-3.29.apk`（arm64-v8a，Android 9+，约 58 MB）。
+1. 到 [Releases](../../releases) 下载最新 `DeepSeek-local-3.30.apk`（arm64-v8a，Android 9+，约 59 MB）。
 2. 安装后打开，点右上角 `＋` → 本地模型面板 → 选择模型点「下载」（默认走 hf-mirror）。
 3. 下载完点行内「加载」，等状态变成「引擎就绪」就可以对话了。
 4. 朗读音色：设置 → 朗读音色 → 「初始化」→ 选一个音色；或直接选系统音色。
@@ -265,7 +285,7 @@ cp web/index.html build/proj/assets/www/index.html
 python3 web/patch.py build/proj/assets/www/index.html
 
 # 4) aapt2 / zipalign / apksigner 打包签名（tools/build.sh 全套）
-./tools/build.sh 49 3.29
+./tools/build.sh 50 3.30
 ```
 
 ---
@@ -274,6 +294,7 @@ python3 web/patch.py build/proj/assets/www/index.html
 
 | 版本 | 内容 |
 | --- | --- |
+| 3.30 | 适配 MiniCPM-o 5.5（35B-A3B 全模态）：内置 `llama-server` 升级到 2026-12-31 的 llama.cpp master（含 2026-12-28 合入的 `qwen35moe` 语言塔 + `minicpmo5_5` 视觉 projector 支持）；模型市场新增 Q4_K_M（21.2 GB）+ 视觉塔（1.1 GB，仓库 `vision/` 子目录）；`downloadModel` 支持远程子目录路径（URL 带路径、落盘取文件名）；新增原生 `ramMb()` 与模型 `minRam`：内存不足直接拦截不硬加载。仅文字+视觉（llama.cpp 未含音频 / TTS） |
 | 3.29 | 深度搜索：资料量按 `LM.ctx` 预算裁剪（`dsCorpusChars`，4K 上下文约 1480 字，保留头尾标 `…（节选）…`）；原生 `httpGetEx` 字节级字符集嗅探（GBK/GB18030/Big5 中文页不再乱码）；`r.jina.ai` 阅读代理兜底（需 JS 渲染 / 直连失败 / 正文过短）；搜索链路新增 Bing 结果页 HTML 解析与 `cn.bing.com` 镜像、Bing `/ck/a` 与 DDG `uddg` 跳转链接还原；URL 归一化去重 + 同站限 2 条；规划 / 挑选 JSON 补问重试；搜索阶段发送键变停止键、可立即中止。通话：返回键挂断、`keepScreenOn` 屏幕常亮、思考阶段实时字幕与搜索进度、回到语音收起文字条、开始通话先停旧朗读。修复：搜索阶段 `state.streaming` 未置位导致发送键仍是「发送」 |
 | 3.28 | 原版搜索样式「深度搜索」：模型决定关键词（多条 JSON）→ 多路搜索去重 → 模型挑选要读的网页 → 抓正文 → 带可点击 `[n]` 引用角标的回答与来源列表；过程块实时显示思考要点 +「搜索到 N 个网页」/「已浏览 M 个页面」+ 站点图标行（失败退化为首字母圆点）。新增「语音通话」全屏页：发光球 + 正在聆听 / 思考 / 回答、计时、麦克风暂停/打断、挂断、「文」文字输入、朗读音色弹层（3 个本地 aishell3 预设 + 系统音色、智能搜索开关）；原生新增 `ttsSpeakAsync` 异步朗读与 `ttsplay` 播完事件、系统 TTS `UtteranceProgressListener`、`TtsEngine.isPlaying()` |
 | 3.27 | 优化：下载断点续传 + 空间预检；`ttsInit` 异步不卡界面；会话存储配额自动瘦身并提示；流式渲染 100ms 节流；上下文按字符预算裁剪；知识库引用阈值/片段查看/上限计数修正；自定义搜索接口 + 可点击来源；导出完整备份（可写「下载/DeepSeekLocal」）与导入恢复；自动标题开关；外链走系统浏览器；WebView 关本地文件访问；修复设置页内弹窗/toast 被遮挡、3 处 `window.NATIVE` 误用 |
@@ -292,6 +313,7 @@ python3 web/patch.py build/proj/assets/www/index.html
 - 仅提供 arm64-v8a 的原生库与 `llama-server`；x86 设备/模拟器只能看到浏览器模式（3.27 没有加 x86_64：需要再交叉编译一份 `llama-server` 并打进 4 个 x86_64 的 `.so`，APK 会再大 ~20 MB，且本机没有模拟器可验证，未做）。
 - APK 58 MB 里约 32 MB 是内置的 aishell3 模型；没有改成「首次启动按需下载」，因为官方发布的是 `.tar.bz2`，Android 标准库没有 bz2/tar 解包，需要额外引入解压库或自建分发地址，暂未做。
 - 手机内存决定能跑多大的模型：0.5B 级一般 10 tok/s 上下，1B 级更慢且需要 4 GB 以上可用内存。
+- MiniCPM-o 5.5（35B-A3B）已在模型市场上架并适配文字 + 视觉，但 Q4_K_M 主模型 21.2 GB + 视觉塔 1.1 GB，实际需要 24 GB 级内存的设备（如带大内存的平板 / 电脑）才能加载；普通手机点「加载」会被内存检查直接拦下并提示。llama.cpp 目前不支持它的音频输入与语音输出，App 里的语音仍是系统 `SpeechRecognizer` + 内置 aishell3。
 - 联网搜索依赖 Bing RSS / DuckDuckGo HTML 的公开页面结构，接口变动可能失效（可在 设置 → API 接入 里改用自己的搜索接口）。
 - 深度搜索的「读取网页正文」优先直连解析静态 HTML；中文编码（GBK / GB18030 / Big5）由原生 `httpGetEx` 嗅探解码，需要 JS 渲染或直连失败的页面自动退回 `r.jina.ai` 阅读代理（公共免费服务，约 20 次/分钟，不可达时再退回搜索摘要作答并如实说明）；PDF 仍不解析。关键词规划 / 挑选文章各多一次非流式模型调用（本地小模型通常 1～3 秒，JSON 解析失败时会补问一次，弱机更久）；4K 上下文的本地模型每篇正文只能节选约 300～500 字，想要更完整的资料请在设置里把上下文调到 8K 或改用 API 模式。
 - 通话的语音识别用的是手机系统自带的 `SpeechRecognizer`（多数国产 ROM 有内置识别服务，部分机型需联网）；若机内没有可用识别服务，通话页会提示并引导用「文」输入文字。手机浏览器 / 电脑浏览器没有原生桥接，通话按钮会提示需要安装 App。

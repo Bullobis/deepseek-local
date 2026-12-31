@@ -131,7 +131,7 @@ function lmNativeDownload(file){
   lmStatus('开始下载 ' + m.name + (m.mmproj ? '（含视觉塔）' : '') + '…');
   try{
     NATIVE.download(m.repo, m.file);
-    if(m.mmproj) setTimeout(() => { try{ NATIVE.download(m.repo, m.mmproj); }catch(e){} }, 400);
+    if(m.mmproj) setTimeout(() => { try{ NATIVE.download(m.repo, m.mmprojPath || m.mmproj); }catch(e){} }, 400);   // 3.30：视觉塔可位于仓库子目录（如 vision/），远程按子路径取、本机按文件名存
   }
   catch(e){ lmBusyUI(false); lmStatus('下载失败：' + e.message); }
 }
@@ -161,6 +161,17 @@ function lmNativeStart(){
   const mm = (LM_MODELS.find(x => x.file === file) || {}).mmproj || '';
   const haveMm = !mm || LM.nativeFiles.some(f => f.file === mm);
   if(mm && !haveMm){ lmBusyUI(false); lmStatus('这个模型还需要视觉塔文件，点「下载」一并获取'); toast('缺少视觉塔文件'); return; }
+  // 3.30：启动前看本机总内存，模型标了 minRam（GB）且内存明显不够时直接拦下，避免硬加载把手机拖死
+  const __m = LM_MODELS.find(x => x.file === file) || {};
+  if(__m.minRam){
+    let ramMb = 0;
+    try{ if(NATIVE.ramMb) ramMb = +NATIVE.ramMb() || 0; }catch(e){ ramMb = 0; }
+    if(ramMb > 0 && ramMb / 1024 < __m.minRam){
+      lmBusyUI(false); LM.ready = false; LM.enabled = false; lmSyncEntry();
+      const msg = '内存不足：本机总内存约 ' + (ramMb / 1024).toFixed(1) + ' GB，' + __m.name + ' 需要约 ' + __m.minRam + ' GB';
+      lmStatus(msg); toast(msg); return;
+    }
+  }
   try{
     if(NATIVE.startEx) NATIVE.startEx(file, LM.ctx, threads, mm || '');
     else NATIVE.start(file, LM.ctx, threads);
@@ -354,8 +365,8 @@ rep("$('#lmClear').addEventListener('click', lmClearCache);",
 
 # ---------- G. 原生模式下的文案 ----------
 rep("""$('#lmNote').innerHTML =""", """if(NATIVE){
-  $('.lm__sub').textContent = '推理引擎内置在本 App 里（llama.cpp 原生 arm64 编译），模型权重只存在手机本地，对话不出设备、不经过浏览器沙箱。';
-  $('.lm__lab').textContent = '模型（均 ≤1B，手机本地运行）';
+  $('.lm__sub').textContent = '推理引擎内置在本 App 里（llama.cpp 原生 arm64 编译，已含 MiniCPM-o 5.5 文字+视觉支持），模型权重只存在手机本地，对话不出设备、不经过浏览器沙箱。';
+  $('.lm__lab').textContent = '模型（小模型直接跑；MiniCPM-o 5.5 35B-A3B 需约 24 GB 内存）';
   $('#lmLoad').textContent = '启动引擎';
   $('#lmFile').textContent = '从手机导入 GGUF';
   $('#lmFileInput').style.display = 'none';
