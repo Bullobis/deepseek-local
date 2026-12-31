@@ -27,7 +27,7 @@ want("sbclist" not in html and "srclist__h" in html, "联网搜索来源列表�
 want("id=\"kbThr\"" in html and "id=\"tgAutoTitle\"" in html and "id=\"apiSearch\"" in html and "data-import" in html, "设置页新增控件（引用阈值/自动标题/搜索URL/导入备份）")
 want("typeof NATIVE !== 'undefined' && NATIVE && NATIVE.saveText" in html, "导出走原生 saveText（不再用 window.NATIVE）")
 want("界面未支持" in html, "语言列表标注未支持项")
-want("3.30 (50)" in html, "版本号 3.30 (50)")
+want("3.31 (51)" in html, "版本号 3.31 (51)")
 # --- 3.28：深度搜索 Agent + 通话页 ---
 want("dsCanLLM" in html and "dsDeepSearch" in html and "dsQuick" in html, "深度搜索 Agent（dsDeepSearch/dsQuick）")
 want("dsApplyCitations" in html and "dsTraceRow" in html and "dsTraceSay" in html and "dsTraceFinish" in html, "过程块渲染与 [n] 引用角标")
@@ -69,9 +69,9 @@ want("minicpmo55-q4" in html and "openbmb/MiniCPM-o-5_5-gguf" in html and "MiniC
 want("mmproj:'MiniCPM-o-5_5-vision-F16.gguf'" in html and "mmprojPath:'vision/MiniCPM-o-5_5-vision-F16.gguf'" in html and "minRam:24" in html, "视觉塔子目录路径 + 内存门槛")
 want("mmprojPath || m.mmproj" in patch, "patch.py 下载视觉塔使用 mmprojPath")
 want("NATIVE.ramMb" in patch and "内存不足" in patch and "minRam" in patch, "patch.py 启动前内存检查")
+want("askBox(msg, '仍然启动')" in patch and "仍要尝试启动吗" in patch and "已取消启动" in patch, "3.31 内存不足改为确认弹窗（mmap 说明）")
 want("public long ramMb()" in java and "totalMem" in java and "/proc/meminfo" in java, "Bridge.ramMb 总内存读取")
 want("new File(remotePath).getName()" in java and "/resolve/main/\" + remote" in java, "downloadModel 支持远程子目录路径")
-want("3.30 (50)" in html, "版本号 3.30 (50)")
 
 bad = 0
 for ok, msg in checks:

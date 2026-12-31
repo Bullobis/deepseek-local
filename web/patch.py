@@ -161,22 +161,39 @@ function lmNativeStart(){
   const mm = (LM_MODELS.find(x => x.file === file) || {}).mmproj || '';
   const haveMm = !mm || LM.nativeFiles.some(f => f.file === mm);
   if(mm && !haveMm){ lmBusyUI(false); lmStatus('这个模型还需要视觉塔文件，点「下载」一并获取'); toast('缺少视觉塔文件'); return; }
-  // 3.30：启动前看本机总内存，模型标了 minRam（GB）且内存明显不够时直接拦下，避免硬加载把手机拖死
+  // 3.31：内存低于模型建议值（minRam，GB）时不再硬拦 —— llama-server 默认 mmap 按需换页，权重文件不必整份驻留内存；
+  // 但内存装不下大部分专家权重时，每步都要反复从存储换入，慢到几乎不可用，还可能被系统回收。
+  // 所以改成弹窗让用户自己决定：取消 = 不启动；确认 = 照常启动。
   const __m = LM_MODELS.find(x => x.file === file) || {};
+  const doStart = () => {
+    try{
+      if(NATIVE.startEx) NATIVE.startEx(file, LM.ctx, threads, mm || '');
+      else NATIVE.start(file, LM.ctx, threads);
+    }
+    catch(e){ lmBusyUI(false); lmStatus('启动失败：' + e.message); }
+  };
   if(__m.minRam){
     let ramMb = 0;
     try{ if(NATIVE.ramMb) ramMb = +NATIVE.ramMb() || 0; }catch(e){ ramMb = 0; }
     if(ramMb > 0 && ramMb / 1024 < __m.minRam){
       lmBusyUI(false); LM.ready = false; LM.enabled = false; lmSyncEntry();
-      const msg = '内存不足：本机总内存约 ' + (ramMb / 1024).toFixed(1) + ' GB，' + __m.name + ' 需要约 ' + __m.minRam + ' GB';
-      lmStatus(msg); toast(msg); return;
+      const ramGB = (ramMb / 1024).toFixed(1);
+      const msg = '本机总内存约 ' + ramGB + ' GB，低于 ' + __m.name + ' 的建议值 ' + __m.minRam + ' GB。\n引擎默认用 mmap 按需把权重从存储换入内存，理论上有机会跑起来；但大部分专家权重不在内存里时会反复读盘，速度可能慢到几乎不可用，也可能被系统回收。\n仍要尝试启动吗？';
+      lmStatus('内存不足：本机约 ' + ramGB + ' GB，' + __m.name + ' 建议 ' + __m.minRam + ' GB（等待确认是否仍要启动）');
+      if(typeof window.askBox === 'function'){
+        window.askBox(msg, '仍然启动').then(ok => {
+          if(!ok){ lmStatus('已取消启动：内存不足（' + ramGB + ' GB / 建议 ' + __m.minRam + ' GB）'); return; }
+          lmBusyUI(true); lmSyncEntry();
+          lmStatus('正在启动内置引擎（' + file + '，上下文 ' + LM.ctx + '，内存不足，靠 mmap 按需换页，可能很慢）…');
+          doStart();
+        });
+      } else {
+        toast('内存不足：本机约 ' + ramGB + ' GB，' + __m.name + ' 建议 ' + __m.minRam + ' GB，未启动');
+      }
+      return;
     }
   }
-  try{
-    if(NATIVE.startEx) NATIVE.startEx(file, LM.ctx, threads, mm || '');
-    else NATIVE.start(file, LM.ctx, threads);
-  }
-  catch(e){ lmBusyUI(false); lmStatus('启动失败：' + e.message); }
+  doStart();
 }
 
 function onNativeEvent(ev){
